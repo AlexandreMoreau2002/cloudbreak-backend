@@ -48,7 +48,14 @@ Cellule indisponible (uniquement dans `/score/week`, sans ligne `predictions`) :
 
 Un champ « critique » absent, hors tableau, `null`, booléen ou non numérique rend la cellule
 indisponible (`WeatherDataIncompleteError(champ)`). Un horodatage manquant pour (date, heure)
-la rend aussi indisponible, avec `missing_field = "time"` (seule cette cellule, pas la semaine).
+la rend aussi indisponible, avec `missing_field = "time"` (seule cette cellule, pas la semaine) ;
+un horodatage `null` dans la liste est ignoré, ce qui ramène au même cas. Seule l'absence totale
+de la liste `time` fait échouer la requête (503).
+
+**Heure lue par son horodatage, y compris pour `/score`.** `get_forecast` ne prend plus l'heure
+comme index : un jour de changement d'heure compte 23 ou 25 valeurs (Europe/Paris). Avant, le
+25/10 à 6 h, `/score` lisait 5 h et pouvait contredire `/score/week` ; le 28/03 à 23 h, il
+renvoyait un 503. `/score` et `/score/week` lisent maintenant la même cellule.
 
 - **`temperature_2m` n'est plus critique.** Il n'entre pas dans le calcul :
   `WeatherData.temperature_2m: float | None`, lu sans erreur s'il manque. Il redeviendra critique
@@ -80,6 +87,13 @@ TTL de la semaine (`app/services/weather.py`) :
   fournisseur transitoire ne soit pas servi 30 minutes à tous les utilisateurs du sommet (revue
   sécurité). Le TTL d'une heure seule (`weather:v2:*`) reste 1 800 s : une heure incomplète lève
   une erreur et n'est jamais mise en cache.
+
+## Analytics
+
+L'événement PostHog `score_week_calculated` garde `cell_count`, qui compte désormais les cellules
+calculées (63 moins les indisponibles), et ajoute `unavailable_count` (0..63, autorisé dans la
+liste blanche de `app/services/analytics.py`). Le suivi du taux de cellules indisponibles se fait
+donc dans PostHog, pas seulement dans les logs.
 
 ## Migration
 

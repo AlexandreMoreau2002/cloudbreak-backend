@@ -6,7 +6,7 @@ Chaque requête unique (lat, lng, date, hour) est mise en cache après le premie
 Les requêtes suivantes pour le même sommet/date/heure retournent le cache sans appel API.
 
 Clé Redis : weather:v2:{lat}:{lng}:{date}:{hour}  (semaine : weather:week:v2:{lat}:{lng}:{date})
-Le préfixe v2 (story 11.1) isole les anciennes entrées qui contenaient la sentinelle cloud_base=5000.
+Le préfixe v2 (story 11.1) isole les anciennes entrées (sentinelle cloud_base=5000).
 TTL       : 1 800 secondes (30 minutes)
 """
 

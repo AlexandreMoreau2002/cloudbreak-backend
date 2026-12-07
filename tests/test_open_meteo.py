@@ -996,6 +996,16 @@ async def test_get_forecast_area_nombre_de_mailles_inattendu_leve_value_error() 
 
 
 @pytest.mark.asyncio
+async def test_get_forecast_area_maille_sans_bloc_hourly_leve_value_error() -> None:
+    response = _area_response([_make_hourly() for _ in range(9)])
+    del response.json.return_value[4]["hourly"]
+    provider = OpenMeteoProvider(client=_area_client(response))
+
+    with pytest.raises(ValueError, match="hourly"):
+        await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-15", hour=6)
+
+
+@pytest.mark.asyncio
 async def test_get_week_forecast_area_un_appel_63_cellules_par_maille() -> None:
     hourlies = [_make_week_hourly() for _ in range(9)]
     client = _area_client(_area_response(hourlies))

@@ -901,7 +901,7 @@ class TestNonRegressionV0:
         golden = json.loads(
             (Path(__file__).parent / "fixtures" / "score_v0_golden.json").read_text()
         )
-        assert len(golden["cases"]) > 600
+        assert len(golden["cases"]) == 687  # 672 de grille + 15 cas limites
         for case in golden["cases"]:
             target = WeatherData(
                 cloud_base=case["cloud_base"],

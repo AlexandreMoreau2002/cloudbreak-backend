@@ -116,11 +116,17 @@ class TestEstimateCloudBaseSkewt:
 # ── OpenMeteoProvider ─────────────────────────────────────────────────────────
 
 
-def _make_mock_response(hourly: dict) -> MagicMock:
-    """Crée un mock de réponse httpx."""
+DEFAULT_ELEVATION = 600.0  # maille de test : 1000, 975 et 950 hPa sont sous le sol (+ 50 m)
+
+
+def _make_mock_response(hourly: dict, elevation: float | None = DEFAULT_ELEVATION) -> MagicMock:
+    """Crée un mock de réponse httpx (réponse à un seul point : un dict, pas une liste)."""
+    payload: dict = {"hourly": hourly}
+    if elevation is not None:
+        payload["elevation"] = elevation
     mock_response = MagicMock()
     mock_response.raise_for_status = MagicMock()
-    mock_response.json.return_value = {"hourly": hourly}
+    mock_response.json.return_value = payload
     return mock_response
 
 
@@ -132,37 +138,48 @@ def _make_hourly(
     temp_925: float = 5.0,
     temp_850: float = 8.0,
     cloud_cover_low: float = 30.0,
-    # Par niveau : (rh, geo_height, dew_point)
+    # Par niveau : (rh, geo_height, dew_point_spread) — le spread n'est plus lu (Magnus) :
+    # il ne sert qu'à garder les anciennes signatures de test lisibles.
     level_925: tuple = (70.0, 800, 4.0),
     level_850: tuple = (65.0, 1500, 3.0),
     level_800: tuple = (55.0, 1950, 1.0),
     level_700: tuple = (45.0, 3000, 0.5),
 ) -> dict:
-    """Construit un dict hourly Open-Meteo minimal avec 24 valeurs."""
+    """Construit un dict hourly Open-Meteo minimal avec 24 valeurs et les 8 niveaux du plan."""
+    temps = {
+        1000: temp_925 + 5.0,
+        975: temp_925 + 3.0,
+        950: temp_925 + 1.5,
+        925: temp_925,
+        900: (temp_925 + temp_850) / 2,
+        850: temp_850,
+        800: temp_850 - 1,
+        700: temp_850 - 3,
+    }
+    levels = {
+        1000: (90.0, 100),
+        975: (90.0, 330),
+        950: (90.0, 560),
+        925: level_925[:2],
+        900: (68.0, 1130),
+        850: level_850[:2],
+        800: level_800[:2],
+        700: level_700[:2],
+    }
     hourly: dict = {
         "relative_humidity_2m": [humidity_2m] * 24,
         "wind_speed_10m": [wind_speed] * 24,
         "surface_pressure": [pressure] * 24,
         "temperature_2m": [temp_2m] * 24,
         "cloud_cover_low": [cloud_cover_low] * 24,
-        "temperature_925hPa": [temp_925] * 24,
-        "temperature_850hPa": [temp_850] * 24,
-        "temperature_800hPa": [temp_850 - 1] * 24,
-        "temperature_700hPa": [temp_850 - 3] * 24,
-        "relative_humidity_925hPa": [level_925[0]] * 24,
-        "relative_humidity_850hPa": [level_850[0]] * 24,
-        "relative_humidity_800hPa": [level_800[0]] * 24,
-        "relative_humidity_700hPa": [level_700[0]] * 24,
-        "geopotential_height_925hPa": [level_925[1]] * 24,
-        "geopotential_height_850hPa": [level_850[1]] * 24,
-        "geopotential_height_800hPa": [level_800[1]] * 24,
-        "geopotential_height_700hPa": [level_700[1]] * 24,
-        "dew_point_925hPa": [temp_925 - level_925[2]] * 24,
-        "dew_point_850hPa": [temp_850 - level_850[2]] * 24,
-        "dew_point_800hPa": [(temp_850 - 1) - level_800[2]] * 24,
-        "dew_point_700hPa": [(temp_850 - 3) - level_700[2]] * 24,
+        "cloud_cover": [55.0] * 24,
+        "pressure_msl": [1018.0] * 24,
         "time": [f"2026-10-15T{hour:02d}:00" for hour in range(24)],
     }
+    for hpa, (rh, geo_height) in levels.items():
+        hourly[f"temperature_{hpa}hPa"] = [temps[hpa]] * 24
+        hourly[f"relative_humidity_{hpa}hPa"] = [rh] * 24
+        hourly[f"geopotential_height_{hpa}hPa"] = [geo_height] * 24
     return hourly
 
 
@@ -213,7 +230,8 @@ async def test_get_forecast_retourne_weather_data() -> None:
     assert result.cloud_base is None
     assert 0.0 <= result.humidity <= 100.0
     assert result.wind_speed >= 0.0
-    assert len(result.pressure_levels) == 4
+    # 1000, 975 et 950 hPa sont sous le sol de la maille de test (600 m + 50 m)
+    assert [lv.pressure_hpa for lv in result.pressure_levels] == [925, 900, 850, 800, 700]
 
 
 @pytest.mark.asyncio
@@ -275,14 +293,13 @@ async def test_get_forecast_respecte_parametre_hour() -> None:
 @pytest.mark.asyncio
 async def test_get_forecast_cloud_base_skewt_nuageux() -> None:
     """Niveaux saturés à 925hPa → cloud_base à 800m (altitude du niveau 925hPa)."""
-    # RH=92%, spread=1°C à 925hPa → saturation
+    # RH=92%, T=5 °C à 925hPa → spread 1,3 °C (Magnus) → saturation
     hourly = _make_hourly(
         level_925=(92.0, 800, 1.0),  # rh, geo_height, dew_point_spread
     )
     # Forcer dew_point à T - spread (T=5.0, spread=1.0 → dew_point=4.0)
     hourly["temperature_925hPa"] = [5.0] * 24
-    hourly["dew_point_925hPa"] = [4.0] * 24  # spread = 5.0 - 4.0 = 1.0
-    hourly["relative_humidity_925hPa"] = [92.0] * 24
+    hourly["relative_humidity_925hPa"] = [92.0] * 24  # Magnus : Td = 3,7 °C, spread = 1,3 °C
 
     mock_client = AsyncMock()
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -377,6 +394,7 @@ async def test_get_week_forecast_uses_timestamps_after_autumn_dst_transition() -
 
 # ── Story 11.1 : plus de valeurs par défaut silencieuses ─────────────────────
 
+# Niveaux au-dessus du sol de la maille de test (600 m) : leurs trois variables sont critiques.
 REQUIRED_FIELDS = [
     "relative_humidity_2m",
     "wind_speed_10m",
@@ -384,22 +402,17 @@ REQUIRED_FIELDS = [
     "cloud_cover_low",
     *[
         f"{name}_{p}hPa"
-        for p in (925, 850, 800, 700)
-        for name in (
-            "temperature",
-            "relative_humidity",
-            "geopotential_height",
-            "dew_point",
-        )
+        for p in (925, 900, 850, 800, 700)
+        for name in ("temperature", "relative_humidity", "geopotential_height")
     ],
 ]
 
 
-def _client_returning(hourly: dict) -> AsyncMock:
+def _client_returning(hourly: dict, elevation: float = DEFAULT_ELEVATION) -> AsyncMock:
     mock_client = AsyncMock()
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=False)
-    mock_client.get = AsyncMock(return_value=_make_mock_response(hourly))
+    mock_client.get = AsyncMock(return_value=_make_mock_response(hourly, elevation))
     return mock_client
 
 
@@ -485,26 +498,68 @@ async def test_week_cellule_incomplete_devient_unavailable_les_autres_restent() 
     assert isinstance(result["2026-10-14"][14], WeatherData)
 
 
-def test_fixture_moucherotte_6_decembre_sans_valeur_par_defaut() -> None:
-    """Rejeu sans réseau du relevé du 6/12/2026 à 12 h : donnée complète, aucune sentinelle."""
+def _load_area_fixture() -> dict:
     import json
     from pathlib import Path
 
-    raw = json.loads(
-        (Path(__file__).parent / "fixtures" / "moucherotte_2026-12-06.json").read_text()
-    )
-    forecast = next(
-        f for f in raw["forecasts"] if f["site"] == "sommet" and "exact" in f["request_type"]
-    )
-    hourly = forecast["hourly"]
-
-    cell = OpenMeteoProvider._weather_from_hourly(
-        hourly, "2026-12-06", hourly["time"].index("2026-12-06T12:00")
+    return json.loads(
+        (Path(__file__).parent / "fixtures" / "open_meteo_2026-12-06_moucherotte.json").read_text()
     )
 
-    assert cell.cloud_cover_low == 0.0
-    assert cell.cloud_base is None
-    assert cell.pressure == pytest.approx(824.1)
+
+def _area_fixture_client() -> AsyncMock:
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json.return_value = _load_area_fixture()["response"]
+    return _area_client(response)
+
+
+@pytest.mark.asyncio
+async def test_fixture_zone_moucherotte_6_decembre_a_12h() -> None:
+    """Rejeu sans réseau du relevé du 6/12/2026 à 12 h : sommet + 8 mailles, vallée saturée."""
+    client = _area_fixture_client()
+    provider = OpenMeteoProvider(client=client)
+
+    area = await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-12-06", hour=12)
+
+    assert client.get.await_count == 1
+    assert len(area.points) == len(area.weather) == 9
+    assert all(isinstance(w, WeatherData) for w in area.weather)
+    summit, valley = area.weather[0], area.weather[2]
+    assert isinstance(summit, WeatherData) and isinstance(valley, WeatherData)
+    assert area.points[0].elevation_m == 1862.0
+    assert min(p.elevation_m for p in area.points) == area.points[2].elevation_m == 213.0
+
+    # Sommet : 1000 à 850 hPa sont sous la maille (1 862 m + 50 m), plus de faux niveaux
+    assert [lv.pressure_hpa for lv in summit.pressure_levels] == [800, 700]
+    assert summit.cloud_base is None
+    assert summit.cloud_cover_low == 0.0
+    assert summit.pressure == pytest.approx(824.2)  # surface_pressure : lecture V0 inchangée
+    assert summit.pressure_msl == pytest.approx(1033.6)
+
+    # Vallée (Grenoble-Claix, 213 m) : couche saturée dès 1000 hPa (294 m), 100 % de nuages bas
+    assert [lv.pressure_hpa for lv in valley.pressure_levels] == list(LEVELS_STORY_11_3)
+    assert valley.cloud_base == 294
+    assert valley.cloud_cover_low == 100.0
+    assert valley.cloud_cover == 100.0
+    assert valley.pressure_msl == pytest.approx(1036.8)
+    saturated = [lv.pressure_hpa for lv in valley.pressure_levels if lv.relative_humidity >= 88]
+    assert saturated == [1000, 975, 950]
+    assert valley.dew_point_2m is not None
+
+
+@pytest.mark.asyncio
+async def test_fixture_zone_moucherotte_semaine_une_journee() -> None:
+    client = _area_fixture_client()
+    provider = OpenMeteoProvider(client=client)
+
+    # La fixture ne couvre que le 6/12 : les jours suivants sont indisponibles (heure absente)
+    week = await provider.get_week_forecast_area(
+        lat=45.147603, lng=5.639453, start_date="2026-12-06", hours=(12,)
+    )
+
+    assert all(isinstance(w, WeatherData) for w in week.cells["2026-12-06"][12])
+    assert all(w == UnavailableWeather(missing_field="time") for w in week.cells["2026-12-07"][12])
 
 
 def test_horodatages_absents_levent_value_error() -> None:
@@ -609,3 +664,397 @@ async def test_week_horodatage_manquant_rend_seulement_la_cellule_indisponible()
     assert result["2026-10-14"][12] == UnavailableWeather(missing_field="time")
     assert isinstance(result["2026-10-14"][6], WeatherData)
     assert isinstance(result["2026-10-13"][12], WeatherData)
+
+
+# ── Story 11.3 : niveaux bas, filtre du relief, Magnus, champs de surface ─────
+
+LEVELS_STORY_11_3 = (1000, 975, 950, 925, 900, 850, 800, 700)
+
+
+def _hourly_with_ground(
+    ground_levels: dict[int, tuple[float, float, float]],
+) -> dict:
+    """Profil complet de 24 h ; `ground_levels` remplace (altitude, T, RH) par niveau."""
+    hourly = _make_hourly()
+    for hpa, (altitude, temp, rh) in ground_levels.items():
+        hourly[f"geopotential_height_{hpa}hPa"] = [altitude] * 24
+        hourly[f"temperature_{hpa}hPa"] = [temp] * 24
+        hourly[f"relative_humidity_{hpa}hPa"] = [rh] * 24
+    return hourly
+
+
+def test_variables_demandees_huit_niveaux_sans_point_de_rosee_par_niveau() -> None:
+    names = OpenMeteoProvider._hourly_variables().split(",")
+
+    for hpa in LEVELS_STORY_11_3:
+        for name in ("temperature", "relative_humidity", "geopotential_height"):
+            assert f"{name}_{hpa}hPa" in names
+        # Magnus remplace dew_point_{p}hPa : 8 variables de moins par appel (quota)
+        assert f"dew_point_{hpa}hPa" not in names
+    for name in ("pressure_msl", "cloud_cover", "cloud_cover_low", "surface_pressure"):
+        assert name in names
+    assert len(names) == len(set(names)) == 31
+
+
+@pytest.mark.asyncio
+async def test_niveaux_sous_le_sol_ecartes_et_cloud_base_ignore_leur_saturation() -> None:
+    """Maille à 1 862 m : 925 et 850 hPa (enterrés) saturés ne donnent pas de base de nuage."""
+    hourly = _hourly_with_ground(
+        {
+            1000: (272.0, 10.9, 99.0),
+            975: (481.0, 9.6, 99.0),
+            950: (696.0, 8.0, 99.0),
+            925: (916.0, 7.3, 99.0),
+            900: (1141.0, 6.6, 99.0),
+            850: (1607.0, 5.3, 99.0),
+            800: (2060.0, 2.0, 60.0),
+            700: (3050.0, -5.0, 40.0),
+        }
+    )
+    provider = OpenMeteoProvider(client=_client_returning(hourly, elevation=1862.0))
+
+    result = await provider.get_forecast(lat=45.1476, lng=5.6395, date="2026-10-15")
+
+    assert [lv.pressure_hpa for lv in result.pressure_levels] == [800, 700]
+    assert result.cloud_base is None
+
+
+@pytest.mark.asyncio
+async def test_niveau_juste_au_dessus_de_la_marge_est_conserve() -> None:
+    hourly = _hourly_with_ground({800: (1912.0, 2.0, 60.0), 850: (1911.0, 5.0, 60.0)})
+    provider = OpenMeteoProvider(client=_client_returning(hourly, elevation=1862.0))
+
+    result = await provider.get_forecast(lat=45.1476, lng=5.6395, date="2026-10-15")
+
+    assert [lv.pressure_hpa for lv in result.pressure_levels] == [800, 700]
+
+
+@pytest.mark.asyncio
+async def test_niveau_bas_sature_au_dessus_du_sol_donne_la_base_de_nuage() -> None:
+    """Vallée à 215 m : 1000 hPa (294 m, HR 93 %, T - Td = 1 °C) est le premier niveau saturé."""
+    hourly = _hourly_with_ground(
+        {
+            1000: (294.0, 3.8, 93.0),
+            975: (497.0, 2.2, 97.0),
+            950: (707.0, 0.8, 99.0),
+            925: (924.0, 1.9, 73.0),
+        }
+    )
+    provider = OpenMeteoProvider(client=_client_returning(hourly, elevation=215.0))
+
+    result = await provider.get_forecast(lat=45.18, lng=5.72, date="2026-10-15")
+
+    assert result.cloud_base == 294  # 1000 hPa est déjà saturé (HR 93 %, T - Td = 1,0 °C)
+    assert [lv.pressure_hpa for lv in result.pressure_levels][:3] == [1000, 975, 950]
+
+
+@pytest.mark.parametrize("field", ["temperature", "relative_humidity"])
+@pytest.mark.asyncio
+async def test_variable_nulle_sur_un_niveau_souterrain_n_est_pas_une_donnee_manquante(
+    field: str,
+) -> None:
+    hourly = _make_hourly()
+    hourly[f"{field}_1000hPa"][6] = None
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert 1000 not in [lv.pressure_hpa for lv in result.pressure_levels]
+
+
+@pytest.mark.asyncio
+async def test_altitude_manquante_sur_un_niveau_bas_reste_critique() -> None:
+    """Sans altitude, impossible de savoir si le niveau est souterrain : on ne devine pas."""
+    hourly = _make_hourly()
+    hourly["geopotential_height_975hPa"][6] = None
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert error.value.field == "geopotential_height_975hPa"
+
+
+@pytest.mark.asyncio
+async def test_temperatures_925_et_850_restent_critiques_meme_sous_le_sol() -> None:
+    """La formule (inchangée en 11.3) lit encore T850 et T925 : leur absence reste bloquante."""
+    hourly = _make_hourly()
+    hourly["temperature_925hPa"][6] = None
+    provider = OpenMeteoProvider(client=_client_returning(hourly, elevation=1862.0))
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.1476, lng=5.6395, date="2026-10-15", hour=6)
+
+    assert error.value.field == "temperature_925hPa"
+
+
+@pytest.mark.parametrize("elevation", [None, "haut", True])
+@pytest.mark.asyncio
+async def test_elevation_absente_ou_invalide_leve_weather_data_incomplete(
+    elevation: object,
+) -> None:
+    mock_response = _make_mock_response(_make_hourly(), elevation=None)
+    if elevation is not None:
+        mock_response.json.return_value["elevation"] = elevation
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.get = AsyncMock(return_value=mock_response)
+    provider = OpenMeteoProvider(client=mock_client)
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15")
+
+    assert error.value.field == "elevation"
+
+
+@pytest.mark.asyncio
+async def test_humidite_de_niveau_hors_plage_leve_weather_data_incomplete() -> None:
+    hourly = _make_hourly()
+    hourly["relative_humidity_925hPa"][6] = 140.0
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert error.value.field == "relative_humidity_925hPa"
+
+
+@pytest.mark.asyncio
+async def test_champs_de_surface_11_3_et_point_de_rosee_2m() -> None:
+    hourly = _make_hourly(humidity_2m=80.0, temp_2m=10.0)
+    hourly["pressure_msl"] = [1033.4] * 24
+    hourly["cloud_cover"] = [93.0] * 24
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15")
+
+    assert result.pressure_msl == pytest.approx(1033.4)
+    assert result.cloud_cover == pytest.approx(93.0)
+    # Magnus : T 10 °C, HR 80 % => Td 6,7 °C
+    assert result.dew_point_2m == pytest.approx(6.7, abs=0.1)
+    # surface_pressure reste la pression lue par la formule (V0, inchangée en 11.3)
+    assert result.pressure == pytest.approx(1013.0)
+
+
+@pytest.mark.asyncio
+async def test_champs_11_3_absents_valent_none_sans_rendre_la_cellule_indisponible() -> None:
+    hourly = _make_hourly()
+    del hourly["pressure_msl"]
+    hourly["cloud_cover"][6] = None
+    hourly["temperature_2m"][6] = None
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert result.pressure_msl is None
+    assert result.cloud_cover is None
+    assert result.dew_point_2m is None
+
+
+@pytest.mark.asyncio
+async def test_point_de_rosee_2m_egal_a_la_temperature_a_saturation() -> None:
+    hourly = _make_hourly(humidity_2m=100.0)
+    hourly["relative_humidity_2m"][6] = 100.0
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert result.dew_point_2m == pytest.approx(6.0, abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_humidite_2m_hors_plage_donne_un_point_de_rosee_2m_none() -> None:
+    hourly = _make_hourly()
+    hourly["relative_humidity_2m"][6] = 120.0
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert result.humidity == pytest.approx(120.0)  # valeur lue telle quelle (V0 inchangé)
+    assert result.dew_point_2m is None
+
+
+# ── Story 11.3 : appel de zone (sommet + anneau de 8 points, un seul appel) ───
+
+
+def _area_response(hourlies: list[dict], elevations: list[float] | None = None) -> MagicMock:
+    elevations = elevations or [1862.0] + [900.0] * (len(hourlies) - 1)
+    mock_response = MagicMock()
+    mock_response.raise_for_status = MagicMock()
+    mock_response.json.return_value = [
+        {"elevation": elevation, "hourly": hourly}
+        for elevation, hourly in zip(elevations, hourlies, strict=True)
+    ]
+    return mock_response
+
+
+def _area_client(response: MagicMock) -> AsyncMock:
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.get = AsyncMock(return_value=response)
+    return mock_client
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_un_seul_appel_neuf_coordonnees() -> None:
+    hourlies = [_make_hourly() for _ in range(9)]
+    elevations = [1862.0, 1500.0, 1200.0, 215.0, 244.0, 800.0, 900.0, 1100.0, 1300.0]
+    client = _area_client(_area_response(hourlies, elevations))
+    provider = OpenMeteoProvider(client=client)
+
+    area = await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-15", hour=12)
+
+    assert client.get.await_count == 1
+    params = client.get.call_args.kwargs["params"]
+    latitudes = params["latitude"].split(",")
+    longitudes = params["longitude"].split(",")
+    assert len(latitudes) == len(longitudes) == 9
+    assert (latitudes[0], longitudes[0]) == ("45.147603", "5.639453")
+    assert params["start_date"] == params["end_date"] == "2026-10-15"
+    assert len(area.points) == len(area.weather) == 9
+    assert [p.elevation_m for p in area.points] == elevations
+    assert (area.points[0].lat, area.points[0].lng) == (45.147603, 5.639453)
+    # le premier point de l'anneau est au nord : même longitude, latitude plus haute
+    assert area.points[1].lat > 45.147603
+    assert all(isinstance(w, WeatherData) for w in area.weather)
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_filtre_les_niveaux_avec_l_altitude_de_chaque_maille() -> None:
+    hourlies = [_make_hourly() for _ in range(9)]
+    elevations = [1862.0] + [20.0] * 8
+    provider = OpenMeteoProvider(client=_area_client(_area_response(hourlies, elevations)))
+
+    area = await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-15", hour=6)
+
+    summit, valley = area.weather[0], area.weather[1]
+    assert isinstance(summit, WeatherData) and isinstance(valley, WeatherData)
+    assert [lv.pressure_hpa for lv in summit.pressure_levels] == [800, 700]
+    assert len(valley.pressure_levels) == 8
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_maille_incomplete_devient_unavailable_sans_casser_les_autres() -> (
+    None
+):
+    hourlies = [_make_hourly() for _ in range(9)]
+    hourlies[3]["cloud_cover_low"][6] = None
+    provider = OpenMeteoProvider(client=_area_client(_area_response(hourlies)))
+
+    area = await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-15", hour=6)
+
+    assert area.weather[3] == UnavailableWeather(missing_field="cloud_cover_low")
+    assert sum(isinstance(w, WeatherData) for w in area.weather) == 8
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_elevation_manquante_marque_la_maille_indisponible() -> None:
+    response = _area_response([_make_hourly() for _ in range(9)])
+    response.json.return_value[2].pop("elevation")
+    provider = OpenMeteoProvider(client=_area_client(response))
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-15", hour=6)
+
+    # Sans altitude de maille, la zone ne peut pas choisir sa vallée : l'appel échoue.
+    assert error.value.field == "elevation"
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_heure_absente_marque_les_mailles_indisponibles() -> None:
+    provider = OpenMeteoProvider(
+        client=_area_client(_area_response([_make_hourly() for _ in range(9)]))
+    )
+
+    area = await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-16", hour=6)
+
+    assert all(w == UnavailableWeather(missing_field="time") for w in area.weather)
+
+
+@pytest.mark.parametrize("payload", [{"elevation": 1.0, "hourly": {}}, [{"elevation": 1.0}]])
+@pytest.mark.asyncio
+async def test_get_forecast_area_reponse_mal_formee_leve_value_error(payload: object) -> None:
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json.return_value = payload
+    provider = OpenMeteoProvider(client=_area_client(response))
+
+    with pytest.raises(ValueError):
+        await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-15", hour=6)
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_nombre_de_mailles_inattendu_leve_value_error() -> None:
+    provider = OpenMeteoProvider(
+        client=_area_client(_area_response([_make_hourly() for _ in range(5)]))
+    )
+
+    with pytest.raises(ValueError):
+        await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-15", hour=6)
+
+
+@pytest.mark.asyncio
+async def test_get_week_forecast_area_un_appel_63_cellules_par_maille() -> None:
+    hourlies = [_make_week_hourly() for _ in range(9)]
+    client = _area_client(_area_response(hourlies))
+    provider = OpenMeteoProvider(client=client)
+    hours = (6, 8, 10, 12, 14, 16, 18, 20, 22)
+
+    week = await provider.get_week_forecast_area(
+        lat=45.147603, lng=5.639453, start_date="2026-10-12", hours=hours
+    )
+
+    assert client.get.await_count == 1
+    params = client.get.call_args.kwargs["params"]
+    assert params["start_date"] == "2026-10-12"
+    assert params["end_date"] == "2026-10-18"
+    assert len(params["latitude"].split(",")) == 9
+    assert len(week.points) == 9
+    assert sum(len(by_hour) for by_hour in week.cells.values()) == 63
+    assert all(len(cell) == 9 for by_hour in week.cells.values() for cell in by_hour.values())
+
+
+@pytest.mark.asyncio
+async def test_get_week_forecast_area_cellule_incomplete_n_invalide_pas_la_semaine() -> None:
+    hourlies = [_make_week_hourly() for _ in range(9)]
+    hourlies[0]["cloud_cover_low"][2 * 24 + 12] = None
+    provider = OpenMeteoProvider(client=_area_client(_area_response(hourlies)))
+
+    week = await provider.get_week_forecast_area(
+        lat=45.147603, lng=5.639453, start_date="2026-10-12", hours=(10, 12)
+    )
+
+    cell = week.cells["2026-10-14"][12]
+    assert cell[0] == UnavailableWeather(missing_field="cloud_cover_low")
+    assert all(isinstance(w, WeatherData) for w in cell[1:])
+    assert all(isinstance(w, WeatherData) for w in week.cells["2026-10-14"][10])
+
+
+@pytest.mark.asyncio
+async def test_get_week_forecast_area_heure_absente_est_indisponible() -> None:
+    hourlies = [_make_week_hourly() for _ in range(9)]
+    hourlies[4]["time"][6] = None
+    provider = OpenMeteoProvider(client=_area_client(_area_response(hourlies)))
+
+    week = await provider.get_week_forecast_area(
+        lat=45.147603, lng=5.639453, start_date="2026-10-12", hours=(6,)
+    )
+
+    assert week.cells["2026-10-12"][6][4] == UnavailableWeather(missing_field="time")
+    assert isinstance(week.cells["2026-10-12"][6][0], WeatherData)
+
+
+def test_corps_de_requete_simple_reste_un_seul_couple_de_coordonnees() -> None:
+    """Le chemin sommet seul ne passe pas en mode multi-coordonnées."""
+    client = _client_returning(_make_hourly())
+    provider = OpenMeteoProvider(client=client)
+
+    import asyncio
+
+    asyncio.run(provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15"))
+
+    params = client.get.call_args.kwargs["params"]
+    assert params["latitude"] == "45.83"
+    assert params["longitude"] == "6.86"

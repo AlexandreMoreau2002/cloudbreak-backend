@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.domain.weather_types import UnavailableWeather, WeatherData
-from app.services.weather import WeatherService
+from app.services.weather import WEEK_CACHE_TTL_DEGRADED, WeatherService
 
 
 SAMPLE_WEATHER = WeatherData(
@@ -242,3 +242,24 @@ class TestStory111Cache:
 
         assert restored["2026-10-12"][6] == SAMPLE_WEATHER
         assert restored["2026-10-12"][8] == UnavailableWeather(missing_field="cloud_cover_low")
+
+    @pytest.mark.asyncio
+    async def test_complete_week_keeps_the_normal_ttl(
+        self, service: WeatherService, mock_redis: MagicMock
+    ) -> None:
+        await service.get_week_forecast(45.83, 6.86, "2026-10-12", WEEK_HOURS)
+
+        assert mock_redis.setex.call_args.args[1] == 1800
+
+    @pytest.mark.asyncio
+    async def test_week_with_an_unavailable_cell_uses_the_short_ttl(
+        self, mock_redis: MagicMock, mock_provider: MagicMock
+    ) -> None:
+        week = {"2026-10-12": {6: SAMPLE_WEATHER, 8: UnavailableWeather(missing_field="time")}}
+        mock_provider.get_week_forecast = AsyncMock(return_value=week)
+        service = WeatherService(redis=mock_redis, provider=mock_provider)
+
+        await service.get_week_forecast(45.83, 6.86, "2026-10-12", (6, 8))
+
+        assert WEEK_CACHE_TTL_DEGRADED == 120
+        assert mock_redis.setex.call_args.args[1] == 120

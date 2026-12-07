@@ -7,7 +7,7 @@ Les requêtes suivantes pour le même sommet/date/heure retournent le cache sans
 
 Clé Redis : weather:v2:{lat}:{lng}:{date}:{hour}  (semaine : weather:week:v2:{lat}:{lng}:{date})
 Le préfixe v2 (story 11.1) isole les anciennes entrées (sentinelle cloud_base=5000).
-TTL       : 1 800 secondes (30 minutes)
+TTL       : 1 800 secondes (30 minutes) ; semaine avec une cellule indisponible : 120 s
 """
 
 import json
@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 
 CACHE_TTL = 1800  # 30 minutes en secondes
 WEEK_CACHE_TTL = CACHE_TTL
+# Semaine avec au moins une cellule indisponible : un trou fournisseur transitoire
+# ne doit pas être servi 30 minutes à tous les utilisateurs du sommet.
+WEEK_CACHE_TTL_DEGRADED = 120
 
 
 def _weather_data_from_dict(data: dict[str, Any]) -> WeatherData:
@@ -110,5 +113,11 @@ class WeatherService:
             date: {str(hour): asdict(weather) for hour, weather in by_hour.items()}
             for date, by_hour in weather_week.items()
         }
-        await self._redis.setex(cache_key, WEEK_CACHE_TTL, json.dumps(serialized_week))
+        degraded = any(
+            isinstance(weather, UnavailableWeather)
+            for by_hour in weather_week.values()
+            for weather in by_hour.values()
+        )
+        ttl = WEEK_CACHE_TTL_DEGRADED if degraded else WEEK_CACHE_TTL
+        await self._redis.setex(cache_key, ttl, json.dumps(serialized_week))
         return weather_week

@@ -2,6 +2,13 @@
 
 Document de référence sécurité. À mettre à jour à chaque story qui touche auth, réseau, données ou dépendances.
 
+## 2026-12-07 Story 11.3 — Profil de vallée (appel de zone Open-Meteo)
+
+- Aucun nouvel endpoint, aucune entrée utilisateur nouvelle : les coordonnées de l'anneau sont dérivées du sommet connu en base (pas de latitude/longitude libre envoyée à Open-Meteo par le client).
+- Les méthodes de zone (`get_forecast_area`, `get_week_forecast_area`) n'ont pas d'appelant en production : la surface d'attaque est inchangée. À reconsidérer en 11.4 lors du câblage : un appel de zone pèse 27,9 contre 3,1 sur le quota Open-Meteo (9 points), donc un contournement du quota freemium ou un balayage de sommets aurait un impact environ 9 fois supérieur sur la limite quotidienne (10 000) du fournisseur.
+- Le cache `weather:v2:area:*` ne stocke que des données météo publiques (aucune donnée personnelle). Une entrée illisible est traitée comme un miss et non comme une erreur : un contenu Redis altéré ne peut pas faire échouer une requête ni injecter une valeur.
+- Une donnée critique absente ou invalide reste une erreur explicite (`WeatherDataIncompleteError`) : pas de valeur par défaut pouvant fausser un score.
+
 ## 2026-11-22 — Provenance publique du backend
 
 - `GET /version` est accessible sur le serveur de production sans authentification. Le schéma de réponse limite le JSON à `service`, `sha`, `built_at`, `version` et `tag`.

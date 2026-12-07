@@ -22,6 +22,8 @@ def test_score_response_supports_region_and_context_codes() -> None:
             "inversion_score": 0.7,
             "pressure_score": 0.6,
             "cloud_base_m": 1200,
+            "layer_top_m": 1500,
+            "valley_inversion_c": 4.0,
             "humidity_pct": 94.0,
             "wind_speed_kmh": 8.0,
             "inversion_delta_c": 4.0,
@@ -61,6 +63,8 @@ def test_week_score_response_keeps_dates_and_integer_hours() -> None:
                 "inversion_score": 0.7,
                 "pressure_score": 0.6,
                 "cloud_base_m": 1200,
+                "layer_top_m": 1500,
+                "valley_inversion_c": 4.0,
                 "humidity_pct": 94.0,
                 "wind_speed_kmh": 8.0,
                 "inversion_delta_c": 4.0,
@@ -96,6 +100,8 @@ def _minimal_score_payload(**overrides: object) -> dict:
             "inversion_score": 0.0,
             "pressure_score": 0.0,
             "cloud_base_m": None,
+            "layer_top_m": None,
+            "valley_inversion_c": 4.0,
             "humidity_pct": 71.0,
             "wind_speed_kmh": 6.5,
             "inversion_delta_c": -2.2,
@@ -116,6 +122,8 @@ def test_score_response_accepts_null_cloud_base_and_is_available() -> None:
 
     assert payload.cloud_base is None
     assert payload.conditions.cloud_base_m is None
+    assert payload.conditions.layer_top_m is None
+    assert payload.conditions.valley_inversion_c == 4.0
     assert payload.cloud_layer_viz.cloud_base is None
     assert payload.available is True
     assert payload.model_dump()["available"] is True

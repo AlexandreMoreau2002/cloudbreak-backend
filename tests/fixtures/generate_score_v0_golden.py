@@ -12,6 +12,10 @@ de la story : les valeurs attendues doivent venir de l'ancienne implémentation.
 En V0, l'absence de base nuageuse était la sentinelle 5000 ; la table la note `null`, comme le
 fait la 11.1 (`cloud_base = None`). Contenu : une grille (672 cas) puis les cas limites des
 seuils (couverture basse 45/55, base à sommet - 150, vent 20, inversion nulle).
+
+Story 11.4 : ce script reste volontairement écrit pour le `WeatherData` V0 (sans `pressure_msl` ni
+`dew_point_2m`) ; il n'est plus exécutable sur la branche courante, seulement sur l'archive de
+`develop` d'avant la 11.1. La table produite est rejouée via `tests/weather_helpers.v0_score`.
 """
 
 import itertools

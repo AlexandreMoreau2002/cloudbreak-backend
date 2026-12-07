@@ -16,6 +16,7 @@ from app.domain.score_components import (
     ScoreConditions,
     HIGH_MIN_LOW_CLOUD_COVER,
     CLOUD_COVER_LOW_BLOCKING_THRESHOLD,
+    _inversion_absent,
 )
 
 # ── Constantes ────────────────────────────────────────────────────────────────
@@ -50,9 +51,25 @@ class CloudLayerViz(TypedDict):
 
 
 class ScoreResult(TypedDict):
+    """Résultat du score (story 11.4, lu en vallée).
+
+    cloud_base         : base de la couche basse de la vallée (None : pas de couche mesurée)
+    layer_top          : haut (majorant) de la couche basse (None : pas de couche ou haut inconnu)
+    summit_emerges     : D4, le sommet est au-dessus de la couche (haut <= sommet - 150 m et
+                         nuages bas au sommet < 30 %)
+    ground_fog         : brouillard au sol en vallée (D7) : couche présente, épaisseur inconnue
+    inversion_delta_c  : T(niveau au-dessus de la couche) - T(dernier niveau saturé), °C
+    valley_inversion_c : T(850 hPa) - T(2 m en vallée), °C
+    """
+
     score: int
     verdict: str
     cloud_base: int | None
+    layer_top: int | None
+    summit_emerges: bool
+    ground_fog: bool
+    inversion_delta_c: float | None
+    valley_inversion_c: float
     conditions: ScoreConditions
 
 
@@ -80,24 +97,28 @@ def _verdict_label_code(verdict: str) -> str:
 
 
 def _context_payload(
-    result: ScoreResult, weather: WeatherData, peak_altitude: int
+    result: ScoreResult, valley: WeatherData, peak_altitude: int
 ) -> tuple[str, dict[str, str | int | float | bool | None]]:
-    """Code de message contextuel cohérent avec le verdict."""
-    cloud_base = weather.cloud_base
-    cloud_base_gap = max(0, peak_altitude - cloud_base) if cloud_base is not None else 0
+    """Code de message contextuel cohérent avec le verdict (météo lue en vallée)."""
+    layer_top = result["layer_top"]
+    layer_gap = max(0, peak_altitude - layer_top) if layer_top is not None else 0
 
     if result["verdict"] == "none":
         # clear_sky est prioritaire : seul cas où l'on voit le ciel d'en bas (soleil affiché).
-        if weather.cloud_cover_low < CLOUD_COVER_LOW_BLOCKING_THRESHOLD:
+        if valley.cloud_cover_low < CLOUD_COVER_LOW_BLOCKING_THRESHOLD:
             return ("score.context.none.clear_sky", {})
-        # Couche au niveau ou au-dessus du sommet, ou sommet pris dans le nuage sans niveau saturé.
+        # Pas de couche basse en vallée, couche ouverte vers le haut, ou haut au sommet.
         return ("score.context.none.overcast_summit", {})
 
     if result["verdict"] == "high":
-        if weather.temperature_850hpa > weather.temperature_925hpa:
-            return ("score.context.high.stable_window", {"cloud_base_gap_m": cloud_base_gap})
-        return ("score.context.high.favorable_window", {})
+        # Un verdict high suppose summit_emerges, donc un haut de couche connu.
+        assert layer_top is not None
+        return (
+            "score.context.high.summit_emerges",
+            {"layer_top_m": layer_top, "margin_m": layer_gap},
+        )
 
+    no_inversion = _inversion_absent(result["inversion_delta_c"], result["valley_inversion_c"])
     conditions = result["conditions"]
     weakest_condition = min(
         (
@@ -111,40 +132,36 @@ def _context_payload(
     )
 
     if result["verdict"] == "medium":
-        if (
-            weakest_condition[0] == "inversion"
-            and weather.temperature_850hpa <= weather.temperature_925hpa
-        ):
+        if result["ground_fog"]:
+            return ("score.context.medium.ground_fog", {})
+        if weakest_condition[0] == "inversion" and no_inversion:
             return ("score.context.medium.no_inversion", {})
         if (
             weakest_condition[0] == "cloud_base"
-            and cloud_base is not None
-            and cloud_base > peak_altitude - 150
+            and layer_top is not None
+            and layer_top > peak_altitude - 150
         ):
-            return ("score.context.medium.cloud_base_close", {"cloud_base_gap_m": cloud_base_gap})
-        if weakest_condition[0] == "wind" and weather.wind_speed >= 20.0:
+            return ("score.context.medium.cloud_base_close", {"cloud_base_gap_m": layer_gap})
+        if weakest_condition[0] == "wind" and valley.wind_speed >= 20.0:
             return ("score.context.medium.wind_fragile", {})
         return ("score.context.medium.borderline_window", {})
 
-    if weakest_condition[0] == "wind" and weather.wind_speed >= 20.0:
+    if weakest_condition[0] == "wind" and valley.wind_speed >= 20.0:
         return ("score.context.low.wind_dispersion", {})
-    if weakest_condition[0] == "humidity" and weather.humidity < 70.0:
+    if weakest_condition[0] == "humidity" and valley.humidity < 70.0:
         return ("score.context.low.humidity_too_low", {})
-    if (
-        weakest_condition[0] == "inversion"
-        and weather.temperature_850hpa <= weather.temperature_925hpa
-    ):
+    if weakest_condition[0] == "inversion" and no_inversion:
         return ("score.context.low.no_inversion", {})
-    if weakest_condition[0] == "pressure" and weather.pressure < 1015.0:
+    if weakest_condition[0] == "pressure" and valley.pressure_msl < 1015.0:
         return ("score.context.low.pressure_too_low", {})
     if (
         weakest_condition[0] == "cloud_base"
-        and cloud_base is not None
-        and cloud_base > peak_altitude - 100
+        and layer_top is not None
+        and layer_top > peak_altitude - 100
     ):
         return ("score.context.low.cloud_base_too_high", {})
 
-    if result["score"] < 20 and weather.month in SUMMER_MONTHS:
+    if result["score"] < 20 and valley.month in SUMMER_MONTHS:
         return ("score.context.low.sunny_clear", {"clear_sky_altitude_m": 2400})
 
     return ("score.context.low.conditions_too_marginal", {})
@@ -157,10 +174,10 @@ def _format_minutes(minutes: int) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
-def _estimate_stability_hours(result: ScoreResult, weather: WeatherData) -> int:
+def _estimate_stability_hours(result: ScoreResult, valley: WeatherData) -> int:
     """Estime une stabilité en heures à partir du score et des conditions."""
     if result["verdict"] == "none":
-        return 8 if weather.cloud_cover_low >= HIGH_MIN_LOW_CLOUD_COVER else 6
+        return 8 if valley.cloud_cover_low >= HIGH_MIN_LOW_CLOUD_COVER else 6
 
     cond = result["conditions"]
     stability_index = (
@@ -249,7 +266,11 @@ def _optimal_window_from_sunrise(
 
 
 def _cloud_layer_viz(weather: WeatherData, peak_altitude: int) -> CloudLayerViz:
-    """Transforme le profil vertical météo en payload de visualisation."""
+    """Transforme le profil vertical de la VALLÉE en payload de visualisation.
+
+    `cloud_base` est la base de la couche basse de la vallée (premier niveau saturé), pas une
+    base « au sommet » ; `pressure_levels` sont les niveaux de la vallée, altitudes MSL.
+    """
     return CloudLayerViz(
         summit_altitude=peak_altitude,
         cloud_base=weather.cloud_base,
@@ -268,19 +289,19 @@ def _cloud_layer_viz(weather: WeatherData, peak_altitude: int) -> CloudLayerViz:
 
 def build_score_presentation(
     result: ScoreResult,
-    weather: WeatherData,
+    valley: WeatherData,
     date: str,
     lat: float,
     lng: float,
     peak_altitude: int,
 ) -> ScorePresentation:
     """Construit les champs de présentation exposés par le endpoint score."""
-    stability_hours = _estimate_stability_hours(result, weather)
+    stability_hours = _estimate_stability_hours(result, valley)
     sunrise_minutes = _estimate_sunrise_minutes(date, lat, lng)
     optimal_window_start, optimal_window_end = _optimal_window_from_sunrise(
         sunrise_minutes, stability_hours
     )
-    context_code, context_params = _context_payload(result, weather, peak_altitude)
+    context_code, context_params = _context_payload(result, valley, peak_altitude)
 
     return ScorePresentation(
         label_code=_verdict_label_code(result["verdict"]),
@@ -290,5 +311,5 @@ def build_score_presentation(
         optimal_window_end=optimal_window_end,
         sunrise=_format_minutes(sunrise_minutes) if sunrise_minutes is not None else None,
         stability_hours=stability_hours,
-        cloud_layer_viz=_cloud_layer_viz(weather, peak_altitude),
+        cloud_layer_viz=_cloud_layer_viz(valley, peak_altitude),
     )

@@ -16,11 +16,17 @@ class PressureLevelSchema(BaseModel):
 class ScoreCloudLayerVizSchema(BaseModel):
     summit_altitude: int = Field(description="Altitude du sommet en mètres")
     cloud_base: int | None = Field(
-        description="Altitude de la base des nuages en mètres, null si aucun niveau saturé"
+        description=(
+            "Altitude MSL de la base de la couche basse de la VALLÉE (maille la plus basse de "
+            "la zone), en mètres ; null si aucun niveau saturé en vallée"
+        )
     )
     pressure_levels: list[PressureLevelSchema] = Field(
         default_factory=list,
-        description="Profil vertical utilisé pour le diagramme couche/sommet",
+        description=(
+            "Profil vertical de la VALLÉE (niveaux au-dessus du sol de la vallée, altitudes MSL) "
+            "utilisé pour le diagramme couche/sommet"
+        ),
     )
 
 
@@ -31,14 +37,28 @@ class ScoreConditionsSchema(BaseModel):
     inversion_score: float = Field(description="Composante inversion thermique (0.0-1.0)")
     pressure_score: float = Field(description="Composante pression atmosphérique (0.0-1.0)")
     cloud_base_m: int | None = Field(
-        description="Altitude réelle de la base des nuages en mètres, null si aucun niveau saturé"
+        description="Base de la couche basse de la vallée en mètres, null si aucun niveau saturé"
     )
-    humidity_pct: float = Field(description="Humidité relative 2m en %")
-    wind_speed_kmh: float = Field(description="Vitesse du vent 10m en km/h")
-    inversion_delta_c: float = Field(description="Delta T 850hPa - 925hPa en °C")
-    inversion_detected: bool = Field(description="Inversion thermique détectée")
-    pressure_hpa: float = Field(description="Pression de surface en hPa")
-    cloud_cover_low_pct: float = Field(description="Couverture nuageuse basse en %")
+    layer_top_m: int | None = Field(
+        description=(
+            "Haut (majorant) de la couche basse de la vallée en mètres ; null si aucune couche, "
+            "brouillard au sol ou couche ouverte vers le haut"
+        )
+    )
+    humidity_pct: float = Field(description="Humidité relative 2m en vallée en %")
+    wind_speed_kmh: float = Field(description="Vitesse du vent 10m en vallée en km/h")
+    inversion_delta_c: float = Field(
+        description=(
+            "Inversion au-dessus de la couche basse de la vallée en °C "
+            "(T du niveau supérieur - T du dernier niveau saturé) ; 0.0 si non mesurable"
+        )
+    )
+    inversion_detected: bool = Field(
+        description="Inversion exploitable : au-dessus de la couche et en vallée"
+    )
+    valley_inversion_c: float = Field(description="T 850 hPa - T 2 m en vallée, en °C")
+    pressure_hpa: float = Field(description="Pression ramenée au niveau de la mer en vallée (hPa)")
+    cloud_cover_low_pct: float = Field(description="Couverture nuageuse basse en vallée en %")
 
 
 class ScoreResponse(BaseModel):
@@ -55,7 +75,7 @@ class ScoreResponse(BaseModel):
     )
     cloud_base: int | None = Field(
         description=(
-            "Altitude de la base des nuages en mètres ; null = aucun niveau saturé détecté "
+            "Base de la couche basse de la vallée en mètres ; null = aucune couche mesurée "
             "(jamais une valeur par défaut)"
         )
     )

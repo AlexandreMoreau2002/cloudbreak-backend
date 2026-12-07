@@ -17,6 +17,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
+from tests.weather_helpers import zone_of
 from app.db.session import get_db
 from app.core.dependencies import get_redis
 from app.core.dependencies import check_quota
@@ -120,6 +121,8 @@ MOCK_WEATHER = WeatherData(
     temperature_850hpa=9.0,
     temperature_925hpa=5.0,
     pressure=1015.0,
+    pressure_msl=1015.0,
+    dew_point_2m=2.0,
     cloud_cover_low=55.0,
     month=10,
     pressure_levels=[
@@ -131,6 +134,13 @@ MOCK_WEATHER = WeatherData(
             dew_point_spread=1.0,
         ),
         PressureLevelData(
+            pressure_hpa=900,
+            altitude_m=1000,
+            temperature_c=7.0,
+            relative_humidity=70.0,
+            dew_point_spread=4.0,
+        ),
+        PressureLevelData(
             pressure_hpa=850,
             altitude_m=1500,
             temperature_c=9.0,
@@ -139,6 +149,7 @@ MOCK_WEATHER = WeatherData(
         ),
     ],
 )
+MOCK_ZONE = zone_of(MOCK_WEATHER)
 
 
 @pytest.fixture
@@ -206,9 +217,9 @@ async def test_quota_score_endpoint_first_call_returns_200(auth_freemium: object
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
     patch_subscription = patch(
         "app.core.dependencies.get_user_subscription",
@@ -254,9 +265,9 @@ async def test_anonymous_user_can_get_a_score_with_quota(auth_anonymous: object)
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
     patch_subscription = patch(
         "app.core.dependencies.get_user_subscription",
@@ -297,9 +308,9 @@ async def test_quota_score_endpoint_second_call_returns_429(auth_freemium: objec
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
     patch_subscription = patch(
         "app.core.dependencies.get_user_subscription",
@@ -347,9 +358,9 @@ async def test_quota_premium_user_unlimited_calls(auth_premium: object) -> None:
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
 
     # Mock subscription avec plan "premium" et expiry future
@@ -413,9 +424,9 @@ async def test_quota_pro_user_unlimited_calls(auth_pro: object) -> None:
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
 
     # Mock subscription avec plan "pro" et expiry future
@@ -469,9 +480,9 @@ async def test_quota_expired_subscription_falls_back_to_freemium(
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
 
     # Mock subscription expiré
@@ -538,9 +549,9 @@ async def test_quota_no_subscription_record_is_freemium(auth_freemium: object) -
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
     patch_subscription = patch(
         "app.core.dependencies.get_user_subscription",
@@ -639,9 +650,9 @@ async def test_same_installation_blocks_a_new_peak_after_guest_rotation() -> Non
                 return_value=MOCK_PEAK,
             ),
             patch(
-                "app.api.v1.endpoints.score.weather_service.get_forecast",
+                "app.api.v1.endpoints.score.weather_service.get_forecast_area",
                 new_callable=AsyncMock,
-                return_value=MOCK_WEATHER,
+                return_value=MOCK_ZONE,
             ),
         ):
             async with AsyncClient(
@@ -693,9 +704,9 @@ async def test_same_anonymous_peak_at_another_hour_remains_allowed() -> None:
                 return_value=MOCK_PEAK,
             ),
             patch(
-                "app.api.v1.endpoints.score.weather_service.get_forecast",
+                "app.api.v1.endpoints.score.weather_service.get_forecast_area",
                 new_callable=AsyncMock,
-                return_value=MOCK_WEATHER,
+                return_value=MOCK_ZONE,
             ),
         ):
             async with AsyncClient(
@@ -748,9 +759,9 @@ async def test_anonymous_score_rate_limit_allows_60_then_rejects_61st() -> None:
                 return_value=MOCK_PEAK,
             ),
             patch(
-                "app.api.v1.endpoints.score.weather_service.get_forecast",
+                "app.api.v1.endpoints.score.weather_service.get_forecast_area",
                 new_callable=AsyncMock,
-                return_value=MOCK_WEATHER,
+                return_value=MOCK_ZONE,
             ),
         ):
             transport = ASGITransport(app=app, client=("198.51.100.8", 123))

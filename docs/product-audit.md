@@ -1,6 +1,6 @@
 # Cloudbreak — Audit produit
 
-_Dernière mise à jour : 2026-12-07 (story 11.1)_
+_Dernière mise à jour : 2026-12-07 (story 11.4)_
 
 ---
 
@@ -65,6 +65,7 @@ L'algorithme tourne côté serveur — il peut être amélioré sans mise à jou
 | Validation terrain (`POST /api/v1/validations`) — confirmation/infirmation d'une prédiction, persistance `Prediction` best-effort à chaque `GET /api/v1/score`, table `terrain_validations` (`result`, `lat`/`lng` optionnels) (story 6.1) | ✅ Sans photo — voir story 6.2 |
 | Score sans faux zéro — plus de sentinelle `cloud_base = 5000` ni de valeur par défaut : `cloud_base` nullable, champ météo critique absent = 503 `WEATHER_UNAVAILABLE` sur `/score`, cellule `available: false` / `score: null` sur `/score/week`, codes `none.clear_sky` / `none.overcast_summit`, cache `weather:*:v2` (semaine dégradée 120 s) (story 11.1) | ✅ Contrat cassé sans compatibilité (D2) ; la correction du 6/12 (0 % à tort) vient en 11.3 / 11.4 ; mobile 11.2 |
 | Profil de vallée — 8 niveaux de pression (1000 à 700 hPa), `pressure_msl`, `cloud_cover`, point de rosée par Magnus, niveaux sous le sol écartés ; appel de zone (sommet + anneau de 8 points à 8 km, un seul appel Open-Meteo), vallée = maille la plus basse, cache `weather:v2:area:*` (semaine dégradée 120 s) (story 11.3) | ✅ Fournisseur et service prêts et testés ; **endpoints non câblés** (quota ×13 sans effet sur le score avant la 11.4) ; formule et table d'or V0 inchangées |
+| Émergence du sommet — le score lit la couche basse en **vallée** (niveaux saturés contigus HR ≥ 88 % et T − Td < 2 °C, haut de couche) ; humidité, vent, pression (`pressure_msl`) et blocage « ciel dégagé » lus en vallée ; le sommet émerge si haut de couche ≤ sommet − 150 m et nuages bas du sommet < 30 % ; indicateur d'inversion de vallée (T850 − T 2 m : > 3 °C renforce, ≤ 0 plafonne à 39), règle du brouillard au sol (couche présente, jamais `high`) ; codes `high.summit_emerges` / `medium.ground_fog` ; `/score`, `/score/week` et alertes favoris câblés sur la zone ; vallée mémorisée 30 jours (2 points, poids ≈ 6,2 au lieu de 27,9) (story 11.4) | ✅ Le 6/12 à 12 h au Moucherotte passe de 0 à 95 / high ; le faux positif du 28/11 9 h est plafonné à 39 ; table d'or V0 inchangée via la couture `_score_from_layer` ; mobile 11.2 pour les nouveaux codes |
 | JWT Supabase — vérification `issuer`/`audience` en plus de la signature ECC (2026-09-12) | ✅ `decode_supabase_jwt` prend `supabase_url`, rejette `aud`/`iss` invalides ou absents |
 
 ### Ce qui n'existe pas encore
@@ -95,22 +96,22 @@ L'algorithme mesure ces 4 conditions + la pression atmosphérique, les combine, 
 
 Toutes les données viennent de **Open-Meteo** — une API météo gratuite, sans clé, qui fournit des prévisions jusqu'à 16 jours à l'avance avec une résolution d'environ 1 à 5km.
 
-Pour chaque sommet, on récupère les données à **4 altitudes différentes** (925 hPa ≈ 800m, 850 hPa ≈ 1500m, 800 hPa ≈ 1950m, 700 hPa ≈ 3000m) pour reconstruire ce qui se passe dans la colonne d'air.
+Pour chaque sommet, on récupère une **zone** (le sommet et 8 points à 8 km autour) et on retient la maille la plus basse comme **vallée**. Dans la vallée, on lit 8 niveaux de pression (1000 à 700 hPa) pour reconstruire la colonne d'air et repérer la couche de nuages basse ; au sommet, seuls les nuages bas sont lus (story 11.4).
 
 ### Règles absolues (hard gates)
 
-- Si la base des nuages est **au-dessus** du sommet → **0%, sans calcul**.
-- Si `cloud_cover_low < 45%` → **0%, sans calcul**.
+- Si `cloud_cover_low < 45%` **en vallée** → **0%, sans calcul** (ciel dégagé).
+- S'il n'y a **pas de couche basse** en vallée, si elle est ouverte vers le haut, ou si son haut atteint le sommet → **0%, sans calcul** (le sommet est dans les nuages ou n'en voit pas).
 
 Exemples :
-- sommet à 1720m, nuages qui commencent à 2500m → l'observateur est sous les nuages → mer de nuage impossible → 0%
-- nuages bas à 20% seulement → couche trop fragmentée → pas de scénario crédible → 0%
+- sommet à 1720m, couche saturée jusqu'à 2500m → l'observateur est dans les nuages → mer de nuage impossible → 0%
+- nuages bas à 20% seulement en vallée → couche trop fragmentée → pas de scénario crédible → 0%
 
 Le verdict `none` est donc un état produit distinct de `low`.
 
 ### Seuil complémentaire sur `high`
 
-Même quand le calcul est autorisé, le verdict `high` demande une couche basse plus franche :
+Même quand le calcul est autorisé, le verdict `high` demande une couche basse plus franche et un sommet qui la domine (haut de couche ≤ sommet − 150 m et nuages bas du sommet < 30 %) :
 
 - sous `55%` de `cloud_cover_low`, un `high` n'est pas retourné
 - entre `45%` et `54%`, le backend peut encore retourner `low` ou `medium`
@@ -119,11 +120,11 @@ Même quand le calcul est autorisé, le verdict `high` demande une couche basse 
 
 | Indicateur | Poids | Ce qu'il mesure |
 |------------|-------|-----------------|
-| Base des nuages | 35% | Les nuages sont-ils sous le sommet ? |
-| Inversion thermique | 20% | L'air froid est-il piégé dans les vallées ? |
-| Humidité | 20% | L'air est-il assez humide pour former des nuages ? |
-| Vent | 15% | Le vent est-il assez faible pour laisser les nuages en place ? |
-| Pression | 10% | L'anticyclone stabilise-t-il le temps ? |
+| Haut de la couche de vallée | 35% | Le haut des nuages est-il bien sous le sommet ? |
+| Inversion thermique | 20% | L'air chaud est-il au-dessus de la couche ? (renforcé si T 850 hPa − T 2 m en vallée > 3 °C, plafonné à 39 si ≤ 0) |
+| Humidité | 20% | L'air de la vallée est-il assez humide pour former des nuages ? |
+| Vent | 15% | Le vent de la vallée est-il assez faible pour laisser les nuages en place ? |
+| Pression | 10% | L'anticyclone stabilise-t-il le temps ? (`pressure_msl` en vallée) |
 
 ### Malus saisonnier
 
@@ -143,9 +144,9 @@ Supprimé — la présence ou l'absence de nuages bas détermine le verdict dire
 
 - **Les poids (35/20/20/15/10) sont arbitraires** — ils n'ont jamais été calibrés sur des observations réelles. Un score de 75% peut être faux.
 - **Pas de retour terrain** — aucune donnée réelle pour valider que le score colle à la réalité.
-- **Un trou de données n'est plus déguisé en score** (11.1) : le 0 % « ciel dégagé » de la V0 pouvait venir d'une donnée absente ou d'un `cloud_base` introuvable (sentinelle 5000). Désormais la donnée absente est dite absente. Le faux zéro du 6/12 au Moucherotte (couche non vue par le Skew-T) a désormais sa donnée (11.3 : la vallée est saturée de 294 m, `cloud_cover_low` 100 %) mais reste à corriger dans le calcul (11.4).
+- **Un trou de données n'est plus déguisé en score** (11.1) : le 0 % « ciel dégagé » de la V0 pouvait venir d'une donnée absente ou d'un `cloud_base` introuvable (sentinelle 5000). Désormais la donnée absente est dite absente. Le faux zéro du 6/12 au Moucherotte (couche non vue par le Skew-T) a désormais sa donnée (11.3 : la vallée est saturée de 294 m, `cloud_cover_low` 100 %) et le calcul la lit depuis la 11.4 (6/12 à 12 h : 95 / high). Reste à valider sur plus de journées (le brouillard au sol, par exemple, ne peut jamais être `high`).
 - **Résolution spatiale limitée** — pour un petit sommet isolé, les données météo représentent une zone de plusieurs km², pas exactement le sommet.
-- **Coût Open-Meteo d'un appel de zone** — 9 points × 31 variables = poids 27,9 contre 3,1 pour le sommet seul (story 11.3) ; à arbitrer avant de brancher les endpoints en 11.4.
+- **Coût Open-Meteo d'un appel de zone** — 9 points × 31 variables = poids 27,9 contre 3,1 pour le sommet seul (story 11.3). Résolu en 11.4 : la vallée est mémorisée 30 jours, un appel sommet + vallée pèse ≈ 6,2 (seul le premier appel par sommet coûte 27,9).
 
 ### Ce qu'il faudrait pour améliorer
 

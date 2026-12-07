@@ -2,6 +2,14 @@
 
 Document de référence sécurité. À mettre à jour à chaque story qui touche auth, réseau, données ou dépendances.
 
+## 2026-12-07 Story 11.4 — Émergence du sommet (câblage de la zone)
+
+- Aucun nouvel endpoint ni entrée utilisateur : `/score`, `/score/week` et les alertes favoris lisent désormais la zone (sommet + vallée). Les coordonnées envoyées à Open-Meteo restent dérivées du sommet connu en base et de la vallée mémorisée ; le client n'envoie toujours aucune latitude/longitude libre. Un test d'architecture (`tests/features/test_feature_score_zone_wiring.py`) interdit tout appelant de production du profil sommet seul.
+- Quota Open-Meteo : un appel de zone complet (9 points) pèse ≈ 27,9, un appel sommet + vallée (2 points) ≈ 6,2. La vallée est mémorisée 30 jours, donc seul le premier appel par sommet (ou après expiration) coûte 27,9. Un Redis vidé fait repasser temporairement chaque sommet au coût complet (pas de risque de sécurité, seulement de quota).
+- Nouvelle clé Redis `weather:v2:valley:{lat}:{lng}` (TTL 30 jours) : ne contient que lat, lng et l'altitude DEM d'un point (données publiques, aucune donnée personnelle). Une entrée illisible ou altérée est un miss (journal `weather_valley_cache_unreadable`) et est réécrite : un contenu Redis corrompu ne peut pas faire échouer une requête.
+- Les entrées de cache de zone écrites avant la 11.4 (sans `temperature_2m`, `pressure_msl` ni `dew_point_2m`) sont des miss : elles ne peuvent pas fausser un score.
+- Donnée critique absente (`temperature_2m`, `pressure_msl`, humidité 2 m valide) : `WeatherDataIncompleteError` (503 sur `/score`, cellule indisponible sur `/score/week`), jamais de valeur par défaut.
+
 ## 2026-12-07 Story 11.3 — Profil de vallée (appel de zone Open-Meteo)
 
 - Aucun nouvel endpoint, aucune entrée utilisateur nouvelle : les coordonnées de l'anneau sont dérivées du sommet connu en base (pas de latitude/longitude libre envoyée à Open-Meteo par le client).

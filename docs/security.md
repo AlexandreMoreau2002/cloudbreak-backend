@@ -993,3 +993,18 @@ la ligne en `origin="apple"` (l'achat réel prime).
 **Limites connues** : pas de rate limit dédié (surface réservée à l'allowlist) ; l'octroi sur une
 ligne Apple expirée garde ses identifiants de transaction ; un évènement Apple tardif du même
 cycle peut redonner la main à Apple, ce qui est voulu.
+
+## 2026-12-07 Story 11.1 — Plus de faux zéro (cellules indisponibles, cloud_base nullable)
+
+### 🔴 CRITIQUE
+- Aucun.
+
+### 🟡 WARNING
+- **[quota]** `check_quota` s'exécute avant l'appel météo (`score.py` /score et /score/week) : un 503 `WEATHER_UNAVAILABLE` (désormais plus fréquent, donnée critique manquante) ou une semaine entière en `available: false` (HTTP 200) déverrouille quand même le sommet du jour pour un utilisateur Free. Pas de contournement ni de sur-consommation (un rappel sur le même sommet reste gratuit, le quota est un SET de sommets), mais un utilisateur peut « brûler » son sommet quotidien sans résultat → recommandation : ne pas déverrouiller (ou libérer le sommet) quand la réponse est un 503 ou une semaine 100 % indisponible.
+- **[cache Redis] — TRAITÉ (story 11.1, TTL dégradé `WEEK_CACHE_TTL_DEGRADED` = 120 s dès qu'une cellule est indisponible, 1 800 s sinon)** `weather:week:v2:*` mettait en cache, pour 1 800 s, une semaine contenant des cellules `UnavailableWeather` : un trou transitoire du fournisseur reste servi 30 min à tous les utilisateurs du sommet. Borné (TTL présent, clé limitée aux sommets en base × fenêtre start_date ±1 jour) → envisager un TTL court (60-120 s) quand au moins une cellule est indisponible.
+
+### 🔵 INFO
+- **[fuite d'info]** `missing_field` expose uniquement un nom de variable Open-Meteo issu de constantes serveur (jamais un message d'exception ni une valeur) ; le 503 reste générique (`Données météo indisponibles`) ; les logs portent `field`, pas de PII ni de JWT. Garder la valeur issue d'une liste fermée (ne jamais y mettre `str(exc)`).
+- **[auth/quota]** JWT (`get_current_user`) et `check_quota` inchangés sur /score ; /score/week garde rate-limit puis `check_quota`. `user_id` vient du JWT.
+- **[migration]** `f3a4b5c6d7e8` : `ALTER COLUMN DROP NOT NULL`, métadonnées seules sous PostgreSQL, sans réécriture. Les anciennes lignes `cloud_base=5000` (sentinelle) restent ambiguës ; le downgrade remplace les NULL par 0.0 (lossy, retour d'urgence).
+- **[cache]** Anciennes clés v1 non migrées : expirent seules sous 30 min (TTL), pas de croissance durable.

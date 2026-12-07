@@ -1074,6 +1074,30 @@ class TestCalculateScoreV1:
         assert result["summit_emerges"] is False
         assert result["verdict"] != "high"
 
+    def test_summit_inside_the_cloud_caps_the_score_at_low(self) -> None:
+        """D1 : sommet pris dans le nuage = chance faible, même si la vallée est idéale."""
+        result = calculate_score(self.summit(cover=60.0), self.valley(), self.PEAK)
+        assert result["score"] <= 39
+        assert result["verdict"] == "low"
+
+    def test_summit_cover_just_below_the_threshold_is_not_capped(self) -> None:
+        result = calculate_score(self.summit(cover=29.0), self.valley(), self.PEAK)
+        assert result["score"] >= 70
+        assert result["verdict"] == "high"
+
+    def test_summit_cover_at_the_threshold_is_capped(self) -> None:
+        result = calculate_score(self.summit(cover=30.0), self.valley(), self.PEAK)
+        assert result["score"] <= 39
+        assert result["verdict"] == "low"
+
+    def test_isolated_summit_in_fog_is_not_a_sea_of_clouds(self) -> None:
+        """Vallée = sommet (sommet isolé) : son brouillard l'enveloppe, il ne la domine pas."""
+        fog = self.fog(cloud_cover_low=100.0)
+        result = calculate_score(fog, fog, self.PEAK)
+        assert result["ground_fog"] is True
+        assert result["score"] <= 39
+        assert result["verdict"] == "low"
+
     def test_no_valley_inversion_caps_the_score_whatever_the_layer(self) -> None:
         """T(850) - T(2 m) <= 0 : pas d'inversion de vallée, plafond à 39."""
         warm = self.valley(temperature_2m=10.0)

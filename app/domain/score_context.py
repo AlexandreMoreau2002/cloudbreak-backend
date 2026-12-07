@@ -14,9 +14,9 @@ from math import acos, asin, atan, cos, degrees, floor, radians, sin, tan
 from app.domain.weather_types import WeatherData
 from app.domain.score_components import (
     ScoreConditions,
+    inversion_absent,
     HIGH_MIN_LOW_CLOUD_COVER,
     CLOUD_COVER_LOW_BLOCKING_THRESHOLD,
-    _inversion_absent,
 )
 
 # ── Constantes ────────────────────────────────────────────────────────────────
@@ -118,7 +118,7 @@ def _context_payload(
             {"layer_top_m": layer_top, "margin_m": layer_gap},
         )
 
-    no_inversion = _inversion_absent(result["inversion_delta_c"], result["valley_inversion_c"])
+    no_inversion = inversion_absent(result["inversion_delta_c"], result["valley_inversion_c"])
     conditions = result["conditions"]
     weakest_condition = min(
         (

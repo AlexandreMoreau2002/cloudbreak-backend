@@ -63,7 +63,7 @@ Composantes (poids inchangés : 0,35 / 0,20 / 0,15 / 0,20 / 0,10) :
   (renfort).
 - **pression** : `pressure_msl` de la vallée (1010 → 0, 1025 → 1).
 
-Plafonds (les 4 existants, lus sur les nouvelles grandeurs) :
+Plafonds (les 4 existants, lus sur les nouvelles grandeurs, plus le sommet pris, ajouté à la revue) :
 
 | Plafond | Condition | Cap | Facteur |
 |---------|-----------|-----|---------|
@@ -71,6 +71,12 @@ Plafonds (les 4 existants, lus sur les nouvelles grandeurs) :
 | Haut de couche proche | haut > sommet − 150 m | 55 | ×0,78 |
 | Nuages bas de vallée | < 55 % | 55 | ×0,82 |
 | Vent de vallée | ≥ 20 km/h | 39 | ×0,60 |
+| Sommet pris dans le nuage (D1) | nuages bas au sommet ≥ 30 % (seuil d'émergence) | 39 | — |
+
+Le dernier plafond vient de la revue de la PR : sans lui, un sommet dans le nuage perdait le
+verdict `high` mais pouvait afficher 95 en `medium`. Il couvre aussi le sommet isolé qui est
+sa propre vallée : son brouillard l'enveloppe et ne donne plus `medium.ground_fog`. Effet nul
+sur les 120 heures des cinq jours de recette.
 
 Verdicts : `high` ⇔ score ≥ 70 ET inversion présente (au-dessus de la couche et en vallée) ET le
 sommet émerge ET nuages bas de vallée ≥ 55 % ; `medium` ⇔ score ≥ 40 ; `low` sinon.

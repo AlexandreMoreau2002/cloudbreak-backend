@@ -11,7 +11,7 @@ sont lus en vallée (domain/cloud_layer.py pour la couche).
 
 from typing import TypedDict
 
-from app.domain.cloud_layer import EMERGENCE_MARGIN_M
+from app.domain.cloud_layer import EMERGENCE_MARGIN_M, SUMMIT_CLOUD_COVER_MAX
 
 # ── Paramètres de l'algorithme ────────────────────────────────────────────────
 
@@ -67,6 +67,8 @@ NO_INVERSION_SCORE_CAP = 39
 HIGH_CLOUD_BASE_SCORE_CAP = 55
 LOW_CLOUD_COVER_SCORE_CAP = 55
 STRONG_WIND_SCORE_CAP = 39
+# D1 : sommet pris dans le nuage (nuages bas au sommet >= seuil d'émergence) = chance faible.
+SUMMIT_IN_CLOUD_SCORE_CAP = 39
 
 
 # ── Types ─────────────────────────────────────────────────────────────────────
@@ -162,7 +164,7 @@ def _zero_conditions() -> ScoreConditions:
     )
 
 
-def _inversion_absent(inversion_delta_c: float | None, valley_inversion_c: float) -> bool:
+def inversion_absent(inversion_delta_c: float | None, valley_inversion_c: float) -> bool:
     """Pas d'inversion exploitable : au-dessus de la couche ou en vallée (absente ou <= 0)."""
     return (
         inversion_delta_c is None
@@ -179,6 +181,7 @@ def _apply_score_caps(
     cloud_cover_low: float,
     wind_speed: float,
     peak_altitude: int,
+    summit_cloud_cover_low: float,
 ) -> int:
     """Plafonne les faux positifs évidents avant de dériver le verdict.
 
@@ -186,6 +189,8 @@ def _apply_score_caps(
     layer_top        : haut de la couche basse (None = inconnu : le plafond de proximité ne
                        s'applique pas, le brouillard au sol est borné par ailleurs)
     cloud_cover_low  : nuages bas en vallée ; wind_speed : vent en vallée
+    summit_cloud_cover_low : nuages bas au sommet ; au-delà du seuil d'émergence, le sommet
+                       est dans le nuage (D1) et le score ne dépasse pas « low »
     """
     capped_score = raw_score
 
@@ -209,5 +214,7 @@ def _apply_score_caps(
             capped_score,
             min(STRONG_WIND_SCORE_CAP, int(round(raw_score * STRONG_WIND_SCORE_FACTOR))),
         )
+    if summit_cloud_cover_low >= SUMMIT_CLOUD_COVER_MAX:
+        capped_score = min(capped_score, SUMMIT_IN_CLOUD_SCORE_CAP)
 
     return max(0, capped_score)

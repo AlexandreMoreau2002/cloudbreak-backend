@@ -24,9 +24,10 @@ qualité, pas un score de précision calibré :
                       l'indicateur de vallée T(850 hPa) - T(2 m) dépasse 3 °C, il peut renforcer
   pressure_score    : pressure_msl en vallée élevée
 
-Plafonds (4, inchangés) : pas d'inversion (au-dessus de la couche OU en vallée) → 39 ;
+Plafonds (les 4 de la V0, plus un) : pas d'inversion (au-dessus de la couche OU en vallée) → 39 ;
 haut de couche à moins de 150 m du sommet → 55 ; nuages bas de la vallée < 55 % → 55 ;
-vent de vallée >= 20 km/h → 39.
+vent de vallée >= 20 km/h → 39 ; sommet pris dans le nuage (nuages bas au sommet >= 30 %,
+D1) → 39.
 
 Verdicts :
   none   : conditions bloquantes
@@ -36,8 +37,8 @@ Verdicts :
   low    : score < 40
 """
 
-from app.domain.cloud_layer import LowLayer, detect_low_layer, summit_emerges
 from app.domain.weather_types import WeatherData
+from app.domain.cloud_layer import LowLayer, detect_low_layer, summit_emerges
 from app.domain.score_components import (
     ScoreConditions,
     WEIGHT_WIND,
@@ -50,8 +51,8 @@ from app.domain.score_components import (
     CLOUD_COVER_LOW_BLOCKING_THRESHOLD,
     _wind_component,
     _zero_conditions,
+    inversion_absent,
     _apply_score_caps,
-    _inversion_absent,
     _pressure_component,
     _humidity_component,
     _inversion_component,
@@ -159,17 +160,18 @@ def _score_from_layer(
     final_score = int(round(min(1.0, raw_score) * 100))
     final_score = _apply_score_caps(
         final_score,
-        inversion_absent=_inversion_absent(layer.inversion_c, valley_inversion_c),
+        inversion_absent=inversion_absent(layer.inversion_c, valley_inversion_c),
         layer_top=layer.top_m,
         cloud_cover_low=valley.cloud_cover_low,
         wind_speed=valley.wind_speed,
         peak_altitude=peak_altitude,
+        summit_cloud_cover_low=summit_cloud_cover_low,
     )
 
     emerges = summit_emerges(layer, peak_altitude, summit_cloud_cover_low)
     if (
         final_score >= 70
-        and not _inversion_absent(layer.inversion_c, valley_inversion_c)
+        and not inversion_absent(layer.inversion_c, valley_inversion_c)
         and emerges
         and valley.cloud_cover_low >= HIGH_MIN_LOW_CLOUD_COVER
     ):

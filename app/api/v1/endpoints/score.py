@@ -40,11 +40,11 @@ from app.services.analytics import track
 from app.core.errors import ApiError, ErrorCode
 from app.services.weather import WeatherService
 from app.models.prediction import Prediction
+from app.domain.score_components import inversion_absent
 from app.domain.weather_types import UnavailableWeather, WeatherData, ZoneForecast
 from app.core.dependencies import check_quota, get_current_user, get_redis
 from app.services.rate_limit import RateLimitExceededException, RateLimitService
 from app.services.weather_providers.open_meteo import OpenMeteoProvider
-from app.domain.score_components import _inversion_absent
 from app.domain.score import (
     ScorePresentation,
     ScoreResult,
@@ -109,7 +109,7 @@ def _build_score_response(
             humidity_pct=float(valley.humidity),
             wind_speed_kmh=float(valley.wind_speed),
             inversion_delta_c=float(result["inversion_delta_c"] or 0.0),
-            inversion_detected=not _inversion_absent(
+            inversion_detected=not inversion_absent(
                 result["inversion_delta_c"], result["valley_inversion_c"]
             ),
             valley_inversion_c=float(result["valley_inversion_c"]),

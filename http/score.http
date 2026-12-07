@@ -79,11 +79,11 @@ GET {{baseUrl}}/api/v1/score?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&date=p
 Authorization: Bearer {{jwt}}
 
 ###
-# ⚠️ 11.1 — Donnée météo critique absente (Open-Meteo incomplet) → 503
-# {"detail": "...", "code": "WEATHER_UNAVAILABLE"}  (plus aucun faux 0 ni valeur par défaut)
-# Reproduction : uniquement via tests (tests/features/test_feature_score_incomplete_weather_flow.py)
-GET {{baseUrl}}/api/v1/score?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&date=2026-03-22
-Authorization: Bearer {{jwt}}
+# ⚠️ 11.1 — Donnée météo critique absente (Open-Meteo incomplet) : HTTP 503
+#   {"detail": "...", "code": "WEATHER_UNAVAILABLE"}
+# Pas de requête ici : ce cas ne se reproduit pas à la main (il dépend de la réponse du
+# fournisseur). Il est couvert par
+#   tests/features/test_feature_score_incomplete_weather_flow.py
 
 ###
 # ✅ 11.1 — Ciel dégagé (nuages bas < 45 %, aucun niveau saturé) :

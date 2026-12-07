@@ -1,6 +1,6 @@
 # Cloudbreak — Audit produit
 
-_Dernière mise à jour : 2026-11-22_
+_Dernière mise à jour : 2026-12-07 (story 11.1)_
 
 ---
 
@@ -63,6 +63,7 @@ L'algorithme tourne côté serveur — il peut être amélioré sans mise à jou
 | Favoris — refus explicite d'une session anonyme (403 `ACCOUNT_REQUIRED`) | ✅ Stories 2.5/3.3 |
 | Instrumentation analytics — `track()` stub DEBUG-only sur `score_calculated`, `quota_bypassed`, `quota_exceeded`, `favorite_added/removed`, `account_deleted` (story 1.7) | ✅ Stub, aucun réseau |
 | Validation terrain (`POST /api/v1/validations`) — confirmation/infirmation d'une prédiction, persistance `Prediction` best-effort à chaque `GET /api/v1/score`, table `terrain_validations` (`result`, `lat`/`lng` optionnels) (story 6.1) | ✅ Sans photo — voir story 6.2 |
+| Score sans faux zéro — plus de sentinelle `cloud_base = 5000` ni de valeur par défaut : `cloud_base` nullable, champ météo critique absent = 503 `WEATHER_UNAVAILABLE` sur `/score`, cellule `available: false` / `score: null` sur `/score/week`, codes `none.clear_sky` / `none.overcast_summit`, cache `weather:*:v2` (semaine dégradée 120 s) (story 11.1) | ✅ Contrat cassé sans compatibilité (D2) ; la correction du 6/12 (0 % à tort) vient en 11.3 / 11.4 ; mobile 11.2 |
 | JWT Supabase — vérification `issuer`/`audience` en plus de la signature ECC (2026-09-12) | ✅ `decode_supabase_jwt` prend `supabase_url`, rejette `aud`/`iss` invalides ou absents |
 
 ### Ce qui n'existe pas encore
@@ -141,6 +142,7 @@ Supprimé — la présence ou l'absence de nuages bas détermine le verdict dire
 
 - **Les poids (35/20/20/15/10) sont arbitraires** — ils n'ont jamais été calibrés sur des observations réelles. Un score de 75% peut être faux.
 - **Pas de retour terrain** — aucune donnée réelle pour valider que le score colle à la réalité.
+- **Un trou de données n'est plus déguisé en score** (11.1) : le 0 % « ciel dégagé » de la V0 pouvait venir d'une donnée absente ou d'un `cloud_base` introuvable (sentinelle 5000). Désormais la donnée absente est dite absente. Le faux zéro du 6/12 au Moucherotte (couche non vue par le Skew-T) reste à corriger (11.3 / 11.4).
 - **Résolution spatiale limitée** — pour un petit sommet isolé, les données météo représentent une zone de plusieurs km², pas exactement le sommet.
 
 ### Ce qu'il faudrait pour améliorer

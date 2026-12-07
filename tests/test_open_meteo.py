@@ -380,7 +380,6 @@ REQUIRED_FIELDS = [
     "relative_humidity_2m",
     "wind_speed_10m",
     "surface_pressure",
-    "temperature_2m",
     "cloud_cover_low",
     *[
         f"{name}_{p}hPa"
@@ -512,3 +511,36 @@ def test_horodatages_absents_ou_invalides_levent_value_error() -> None:
         OpenMeteoProvider._hourly_indexes({})
     with pytest.raises(ValueError):
         OpenMeteoProvider._hourly_indexes({"time": [None]})
+
+
+@pytest.mark.parametrize("mode", ["absent", "null"])
+@pytest.mark.asyncio
+async def test_temperature_2m_absente_ne_rend_pas_la_cellule_indisponible(mode: str) -> None:
+    """temperature_2m n'entre pas dans le calcul : son absence n'invalide rien."""
+    hourly = _make_hourly()
+    if mode == "absent":
+        del hourly["temperature_2m"]
+    else:
+        hourly["temperature_2m"][6] = None
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert result.temperature_2m is None
+    assert result.humidity == pytest.approx(75.0)
+
+
+@pytest.mark.asyncio
+async def test_week_horodatage_manquant_rend_seulement_la_cellule_indisponible() -> None:
+    hourly = _make_week_hourly()
+    # L'horodatage de 2026-10-14 à 12 h devient 13 h : la clé 12 h disparaît.
+    hourly["time"][2 * 24 + 12] = "2026-10-14T13:00"
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    result = await provider.get_week_forecast(
+        lat=45.83, lng=6.86, start_date="2026-10-12", hours=(6, 12)
+    )
+
+    assert result["2026-10-14"][12] == UnavailableWeather(missing_field="time")
+    assert isinstance(result["2026-10-14"][6], WeatherData)
+    assert isinstance(result["2026-10-13"][12], WeatherData)

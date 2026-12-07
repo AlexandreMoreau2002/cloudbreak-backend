@@ -12,7 +12,9 @@ Comment on calcule cloud_base — méthode Skew-T :
   ce n'est ni un ciel clair ni une altitude).
 
 Aucune valeur par défaut : une donnée utilisée par le calcul absente ou null lève
-WeatherDataIncompleteError (nom du champ), jamais un 0 ou un 5000 inventé.
+WeatherDataIncompleteError (nom du champ), jamais un 0 ou un 5000 inventé. Seul
+temperature_2m, absent du calcul, est optionnel (None). Un horodatage manquant rend la
+cellule indisponible (champ « time »).
 
 Pourquoi Skew-T et non cloud_cover :
   cloud_cover par niveau de pression est non fiable (GitHub Open-Meteo #416).
@@ -139,6 +141,13 @@ class OpenMeteoProvider(WeatherProvider):
                 raise WeatherDataIncompleteError(name)
             return float(raw_value)
 
+        def optional_value(name: str) -> float | None:
+            """Champ non utilisé par le calcul : absent ou null donne None, jamais d'erreur."""
+            try:
+                return value(name)
+            except WeatherDataIncompleteError:
+                return None
+
         pressure_levels: list[PressureLevelData] = []
         for p in PRESSURE_LEVELS:
             temp_c = value(f"temperature_{p}hPa")
@@ -159,7 +168,7 @@ class OpenMeteoProvider(WeatherProvider):
             cloud_base=_estimate_cloud_base_skewt(pressure_levels),
             humidity=value("relative_humidity_2m"),
             wind_speed=value("wind_speed_10m"),
-            temperature_2m=value("temperature_2m"),
+            temperature_2m=optional_value("temperature_2m"),
             temperature_850hpa=value("temperature_850hPa"),
             temperature_925hpa=value("temperature_925hPa"),
             pressure=value("surface_pressure"),
@@ -209,8 +218,11 @@ class OpenMeteoProvider(WeatherProvider):
             week[day.isoformat()] = {}
             for hour in hours:
                 try:
+                    index = indexes.get((day.isoformat(), hour))
+                    if index is None:
+                        raise WeatherDataIncompleteError("time")
                     week[day.isoformat()][hour] = self._weather_from_hourly(
-                        hourly, day.isoformat(), indexes[(day.isoformat(), hour)]
+                        hourly, day.isoformat(), index
                     )
                 except WeatherDataIncompleteError as exc:
                     logger.warning(

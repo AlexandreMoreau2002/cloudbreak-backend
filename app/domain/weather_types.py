@@ -9,7 +9,8 @@ WeatherData — champs normalisés :
                         Skew-T ; None = aucun niveau saturé détecté (pas une altitude)
   humidity            : float  humidité relative 2m en % (0-100)
   wind_speed          : float  vitesse du vent 10m en km/h
-  temperature_2m      : float  température surface 2m (°C)
+  temperature_2m      : float | None  température surface 2m (°C), non utilisée par le calcul
+                        (donc non critique : None si absente)
   temperature_850hpa  : float  température à ~1500m / 850 hPa (°C)
   temperature_925hpa  : float  température à ~800m / 925 hPa (°C) — pour inversion
   pressure            : float  pression de surface en hPa
@@ -56,7 +57,7 @@ class WeatherData:
     cloud_base: int | None
     humidity: float
     wind_speed: float
-    temperature_2m: float
+    temperature_2m: float | None
     temperature_850hpa: float
     temperature_925hpa: float
     pressure: float

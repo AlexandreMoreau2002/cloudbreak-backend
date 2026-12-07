@@ -125,6 +125,11 @@ def test_track_rejects_free_text_and_out_of_range_known_properties(monkeypatch) 
         "user-1",
         {"peak_id": PEAK_ID, "cell_count": 64, "plan": "free"},
     )
+    analytics.track(
+        "score_week_calculated",
+        "user-1",
+        {"peak_id": PEAK_ID, "cell_count": 0, "unavailable_count": 64, "plan": "free"},
+    )
 
     assert client.captures == []
 
@@ -141,7 +146,7 @@ def test_track_captures_valid_uuid_enums_and_bounded_values(monkeypatch) -> None
     analytics.track(
         "score_week_calculated",
         "user-1",
-        {"peak_id": PEAK_ID, "cell_count": 63, "plan": "pro"},
+        {"peak_id": PEAK_ID, "cell_count": 60, "unavailable_count": 3, "plan": "pro"},
     )
     analytics.track(
         "terrain_validated",
@@ -167,7 +172,8 @@ def test_track_captures_valid_uuid_enums_and_bounded_values(monkeypatch) -> None
             "properties": {
                 "$process_person_profile": False,
                 "peak_id": PEAK_ID,
-                "cell_count": 63,
+                "cell_count": 60,
+                "unavailable_count": 3,
                 "plan": "pro",
             },
         },

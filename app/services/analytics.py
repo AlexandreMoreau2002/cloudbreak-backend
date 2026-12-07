@@ -57,6 +57,7 @@ _ALLOWED_PROPERTIES: dict[str, dict[str, PropertyValidator]] = {
         "cell_count": _is_integer_in_range(0, 63),
         "peak_id": _is_uuid,
         "plan": _is_enum("free", "premium", "pro"),
+        "unavailable_count": _is_integer_in_range(0, 63),
     },
     "terrain_validated": {"prediction_id": _is_uuid, "result": _is_boolean},
 }

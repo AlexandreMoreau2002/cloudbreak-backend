@@ -109,7 +109,10 @@ async def test_week_with_one_incomplete_hour_marks_only_that_cell(api_context: A
     hourly["cloud_cover_low"][broken_index] = None
     broken_day = (WEEK_START + timedelta(days=3)).isoformat()
 
-    with patch("app.api.v1.endpoints.score.weather_service", _service_for(hourly)):
+    with (
+        patch("app.api.v1.endpoints.score.weather_service", _service_for(hourly)),
+        patch("app.api.v1.endpoints.score.track") as mock_track,
+    ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(
                 "/api/v1/score/week",
@@ -117,6 +120,10 @@ async def test_week_with_one_incomplete_hour_marks_only_that_cell(api_context: A
             )
 
     assert response.status_code == 200
+    week_event = mock_track.call_args.args
+    assert week_event[0] == "score_week_calculated"
+    assert week_event[2]["cell_count"] == 62
+    assert week_event[2]["unavailable_count"] == 1
     by_date = response.json()["by_date"]
     cells = {
         (day, hour): cell for day, by_hour in by_date.items() for hour, cell in by_hour.items()

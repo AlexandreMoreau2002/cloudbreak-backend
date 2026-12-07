@@ -388,6 +388,7 @@ async def get_score_week(
         {
             "peak_id": peak_id,
             "cell_count": len(predictions),
+            "unavailable_count": unavailable_count,
             "plan": current_user.get("plan", "free"),
         },
     )

@@ -161,7 +161,9 @@ def _apply_score_caps(raw_score: int, weather: WeatherData, peak_altitude: int) 
             capped_score,
             min(NO_INVERSION_SCORE_CAP, int(round(raw_score * NO_INVERSION_SCORE_FACTOR))),
         )
-    if weather.cloud_base > peak_altitude - HIGH_MIN_MARGIN_BELOW_SUMMIT:
+    if weather.cloud_base is not None and weather.cloud_base > (
+        peak_altitude - HIGH_MIN_MARGIN_BELOW_SUMMIT
+    ):
         capped_score = min(
             capped_score,
             min(HIGH_CLOUD_BASE_SCORE_CAP, int(round(raw_score * HIGH_CLOUD_BASE_SCORE_FACTOR))),

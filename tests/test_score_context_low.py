@@ -74,12 +74,12 @@ def test_get_score_label_code_handles_known_and_unknown_verdicts() -> None:
     assert get_score_label_code("unexpected") == "score.label.none"
 
 
-def test_context_payload_none_cloud_base_above_summit() -> None:
+def test_context_payload_none_overcast_summit() -> None:
     assert _context_payload(
         result(score=0, verdict="none", cloud_base=1700),
         weather(cloud_base=1700, cloud_cover_low=80.0),
         peak_altitude=1500,
-    ) == ("score.context.none.cloud_base_above_summit", {})
+    ) == ("score.context.none.overcast_summit", {})
 
 
 def test_context_payload_high_branches() -> None:

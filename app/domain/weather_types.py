@@ -5,7 +5,8 @@ Tout provider météo doit implémenter cette interface.
 L'algo de score ne connaît que WeatherData — jamais le provider concret.
 
 WeatherData — champs normalisés :
-  cloud_base          : int    altitude de la base des nuages MSL (mètres), déduite par Skew-T
+  cloud_base          : int | None  altitude de la base des nuages MSL (mètres), déduite par
+                        Skew-T ; None = aucun niveau saturé détecté (pas une altitude)
   humidity            : float  humidité relative 2m en % (0-100)
   wind_speed          : float  vitesse du vent 10m en km/h
   temperature_2m      : float  température surface 2m (°C)
@@ -30,9 +31,27 @@ class PressureLevelData:
     dew_point_spread: float  # T - Td
 
 
+class WeatherDataIncompleteError(Exception):
+    """Une donnée utilisée par le calcul est absente ou invalide dans la réponse du fournisseur.
+
+    `field` porte le nom de la variable fournisseur concernée (ex: "cloud_cover_low").
+    """
+
+    def __init__(self, field: str) -> None:
+        super().__init__(f"Donnée météo absente ou invalide : {field}")
+        self.field = field
+
+
+@dataclass
+class UnavailableWeather:
+    """Cellule horaire dont une donnée critique manque : aucun score ne doit en être déduit."""
+
+    missing_field: str
+
+
 @dataclass
 class WeatherData:
-    cloud_base: int
+    cloud_base: int | None
     humidity: float
     wind_speed: float
     temperature_2m: float

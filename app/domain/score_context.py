@@ -45,14 +45,14 @@ class CloudLayerPoint(TypedDict):
 
 class CloudLayerViz(TypedDict):
     summit_altitude: int
-    cloud_base: int
+    cloud_base: int | None
     pressure_levels: list[CloudLayerPoint]
 
 
 class ScoreResult(TypedDict):
     score: int
     verdict: str
-    cloud_base: int
+    cloud_base: int | None
     conditions: ScoreConditions
 
 
@@ -83,13 +83,15 @@ def _context_payload(
     result: ScoreResult, weather: WeatherData, peak_altitude: int
 ) -> tuple[str, dict[str, str | int | float | bool | None]]:
     """Code de message contextuel cohérent avec le verdict."""
-    cloud_base_gap = max(0, peak_altitude - weather.cloud_base)
+    cloud_base = weather.cloud_base
+    cloud_base_gap = max(0, peak_altitude - cloud_base) if cloud_base is not None else 0
 
     if result["verdict"] == "none":
-        if weather.cloud_base >= peak_altitude:
-            return ("score.context.none.cloud_base_above_summit", {})
+        # clear_sky est prioritaire : seul cas où l'on voit le ciel d'en bas (soleil affiché).
         if weather.cloud_cover_low < CLOUD_COVER_LOW_BLOCKING_THRESHOLD:
-            return ("score.context.none.low_cloud_cover", {})
+            return ("score.context.none.clear_sky", {})
+        # Couche au niveau ou au-dessus du sommet, ou sommet pris dans le nuage sans niveau saturé.
+        return ("score.context.none.overcast_summit", {})
 
     if result["verdict"] == "high":
         if weather.temperature_850hpa > weather.temperature_925hpa:
@@ -114,7 +116,11 @@ def _context_payload(
             and weather.temperature_850hpa <= weather.temperature_925hpa
         ):
             return ("score.context.medium.no_inversion", {})
-        if weakest_condition[0] == "cloud_base" and weather.cloud_base > peak_altitude - 150:
+        if (
+            weakest_condition[0] == "cloud_base"
+            and cloud_base is not None
+            and cloud_base > peak_altitude - 150
+        ):
             return ("score.context.medium.cloud_base_close", {"cloud_base_gap_m": cloud_base_gap})
         if weakest_condition[0] == "wind" and weather.wind_speed >= 20.0:
             return ("score.context.medium.wind_fragile", {})
@@ -131,7 +137,11 @@ def _context_payload(
         return ("score.context.low.no_inversion", {})
     if weakest_condition[0] == "pressure" and weather.pressure < 1015.0:
         return ("score.context.low.pressure_too_low", {})
-    if weakest_condition[0] == "cloud_base" and weather.cloud_base > peak_altitude - 100:
+    if (
+        weakest_condition[0] == "cloud_base"
+        and cloud_base is not None
+        and cloud_base > peak_altitude - 100
+    ):
         return ("score.context.low.cloud_base_too_high", {})
 
     if result["score"] < 20 and weather.month in SUMMER_MONTHS:

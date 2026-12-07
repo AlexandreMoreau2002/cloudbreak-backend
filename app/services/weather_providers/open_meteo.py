@@ -18,8 +18,9 @@ Story 11.3 — profil vertical :
   (sans elle on ne sait pas s'il est souterrain). T - Td vient de la formule de Magnus (T, HR) et
   non de dew_point_{p}hPa : 8 variables de moins par appel, donc moins de quota (voir
   docs/story-11-3-profil-vallee.md).
-  L'altitude de la maille est le champ `elevation` de la réponse ; absent, la cellule est
-  indisponible (champ « elevation »).
+  L'altitude de référence est le champ `elevation` de la réponse : l'altitude du point demandé
+  sur le modèle numérique de terrain 90 m d'Open-Meteo (celle de sa descente d'échelle), et non
+  le relief lissé du modèle météo. Absente, la cellule est indisponible (champ « elevation »).
 
 Zone : get_forecast_area / get_week_forecast_area interrogent le sommet et un anneau de 8 points
 à 8 km en UN appel (latitude=a,b,... longitude=a,b,... : la réponse est alors une liste).
@@ -77,7 +78,7 @@ HourlyPayload = dict[str, list[object]]
 
 @dataclass
 class _LocationPayload:
-    """Réponse Open-Meteo pour un point : altitude de la maille et vecteurs horaires."""
+    """Réponse Open-Meteo pour un point : altitude DEM 90 m du point et vecteurs horaires."""
 
     elevation: object
     hourly: HourlyPayload
@@ -181,7 +182,7 @@ class OpenMeteoProvider(WeatherProvider):
 
     @staticmethod
     def _elevation_m(elevation: object) -> float:
-        """Altitude de la maille (m) : requise pour écarter les niveaux souterrains."""
+        """Altitude DEM 90 m du point (m) : requise pour écarter les niveaux souterrains."""
         if isinstance(elevation, bool) or not isinstance(elevation, int | float):
             raise WeatherDataIncompleteError("elevation")
         return float(elevation)
@@ -192,7 +193,7 @@ class OpenMeteoProvider(WeatherProvider):
     ) -> WeatherData:
         """Normalise les vecteurs horaires Open-Meteo pour une cellule donnée.
 
-        `elevation_m` est l'altitude de la maille : les niveaux situés sous elle + 50 m sont
+        `elevation_m` est l'altitude DEM du point : les niveaux situés sous elle + 50 m sont
         écartés (extrapolation du modèle).
         """
 
@@ -335,14 +336,34 @@ class OpenMeteoProvider(WeatherProvider):
         return [(first_day + timedelta(days=offset)).isoformat() for offset in range(7)]
 
     @classmethod
-    def _area_points(
+    def _usable_area(
         cls, coordinates: Sequence[tuple[float, float]], payloads: list[_LocationPayload]
-    ) -> list[AreaPoint]:
-        """Points de la zone : coordonnées demandées + altitude de maille de la réponse."""
-        return [
-            AreaPoint(lat=point_lat, lng=point_lng, elevation_m=cls._elevation_m(p.elevation))
-            for (point_lat, point_lng), p in zip(coordinates, payloads, strict=True)
-        ]
+    ) -> tuple[list[AreaPoint], list[_LocationPayload]]:
+        """Points de la zone avec l'altitude DEM de la réponse, et leurs réponses alignées.
+
+        L'altitude du sommet est requise (filtre de ses niveaux) : absente, la zone lève
+        WeatherDataIncompleteError("elevation"). Une maille de l'anneau sans altitude
+        exploitable est écartée : elle ne peut ni filtrer ses niveaux ni concourir à la vallée,
+        et les autres mailles suffisent.
+        """
+        points: list[AreaPoint] = []
+        kept: list[_LocationPayload] = []
+        for position, ((point_lat, point_lng), payload) in enumerate(
+            zip(coordinates, payloads, strict=True)
+        ):
+            try:
+                elevation_m = cls._elevation_m(payload.elevation)
+            except WeatherDataIncompleteError:
+                if position == 0:
+                    raise
+                logger.warning(
+                    "area_point_without_elevation",
+                    extra={"lat": point_lat, "lng": point_lng, "position": position},
+                )
+                continue
+            points.append(AreaPoint(lat=point_lat, lng=point_lng, elevation_m=elevation_m))
+            kept.append(payload)
+        return points, kept
 
     @staticmethod
     def _area_coordinates(lat: float, lng: float) -> list[tuple[float, float]]:
@@ -353,15 +374,15 @@ class OpenMeteoProvider(WeatherProvider):
     ) -> ForecastArea:
         """Une heure pour le sommet et l'anneau de 8 points à 8 km, en un seul appel.
 
-        L'altitude de chaque maille est requise (elle sert au filtre des niveaux et au choix de
-        la vallée) : une réponse sans altitude lève WeatherDataIncompleteError("elevation").
-        Une maille dont une autre donnée critique manque devient UnavailableWeather.
+        L'altitude du sommet est requise : sans elle, WeatherDataIncompleteError("elevation").
+        Une maille de l'anneau sans altitude est écartée de la zone. Une maille dont une autre
+        donnée critique manque devient UnavailableWeather.
         """
         coordinates = self._area_coordinates(lat, lng)
         payloads = await self._get_location_payloads(
             coordinates, date, date, timeout=AREA_REQUEST_TIMEOUT_S
         )
-        points = self._area_points(coordinates, payloads)
+        points, payloads = self._usable_area(coordinates, payloads)
         weather = [
             self._cell(payload, self._hourly_indexes(payload.hourly), date, hour)
             for payload in payloads
@@ -381,7 +402,7 @@ class OpenMeteoProvider(WeatherProvider):
         payloads = await self._get_location_payloads(
             coordinates, start_date, days[-1], timeout=AREA_REQUEST_TIMEOUT_S
         )
-        points = self._area_points(coordinates, payloads)
+        points, payloads = self._usable_area(coordinates, payloads)
         all_indexes = [self._hourly_indexes(payload.hourly) for payload in payloads]
         cells = {
             day: {

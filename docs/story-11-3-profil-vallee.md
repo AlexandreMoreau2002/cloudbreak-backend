@@ -17,7 +17,7 @@ intouchés). L'usage de ces données dans le score est la story 11.4.
 |-------|-------|-------|
 | Niveaux de pression lus | 925, 900, 850, 800, 700 hPa | 1000, 975, 950, 925, 900, 850, 800, 700 hPa |
 | Variables nouvelles | | `pressure_msl`, `cloud_cover`, point de rosée à 2 m (`dew_point_2m`) |
-| Niveau sous le sol | extrapolé et pris en compte | écarté (altitude < altitude de la maille + 50 m) |
+| Niveau sous le sol | extrapolé et pris en compte | écarté (altitude < altitude DEM du point + 50 m) |
 | Appel fournisseur | 1 point (le sommet) | zone : sommet + anneau de 8 points à 8 km, **un seul appel** |
 | Vallée | n'existe pas | maille la plus basse de la zone (sommet inclus) |
 | Cache | `weather:v2:*`, `weather:week:v2:*` | + `weather:v2:area:*` et `weather:v2:area:week:*` |
@@ -32,9 +32,11 @@ nord, un tous les 45 degrés. La longitude est corrigée par `cos(latitude)`, ar
 
 ### Vallée = maille la plus basse
 
-`select_valley` (domaine pur) prend l'altitude de maille renvoyée par Open-Meteo (champ
-`elevation`, modèle numérique de terrain 90 m du point recalé sur la grille du modèle) et retient
-la plus basse. Le sommet est candidat : un sommet isolé en plaine est sa propre vallée. En cas
+`select_valley` (domaine pur) prend l'altitude renvoyée par Open-Meteo pour chaque point (champ
+`elevation` : l'altitude du point sur le modèle numérique de terrain 90 m, celle de la descente
+d'échelle, et non le relief lissé du modèle météo) et retient la plus basse. Une maille de
+l'anneau sans altitude exploitable est écartée de la zone (journal `area_point_without_elevation`) ;
+sans altitude du sommet, la zone entière est indisponible (champ `elevation`). Le sommet est candidat : un sommet isolé en plaine est sa propre vallée. En cas
 d'égalité, la première dans l'ordre (le sommet d'abord). La sélection se fait **dans le service**
 (`WeatherService`), le fournisseur ne fait que restituer les 9 mailles.
 
@@ -43,12 +45,18 @@ Sur le 6/12 au Moucherotte : mailles à 1862 (sommet), 511, **213**, 228, 251, 5
 
 ### Niveaux sous le sol
 
-Un niveau dont l'altitude géopotentielle est inférieure à `altitude de la maille + 50 m`
+Un niveau dont l'altitude géopotentielle est inférieure à `altitude DEM du point + 50 m`
 (`UNDERGROUND_MARGIN_M`) est extrapolé par le modèle : on l'écarte. **Ce n'est pas une donnée
 manquante** : il n'y a rien à lire sous le sol. Une donnée critique réellement absente (température,
 humidité, géopotentiel d'un niveau au-dessus du sol, pression, etc.) reste une
 `WeatherDataIncompleteError` (ou une cellule `UnavailableWeather` en semaine). Pas de valeur par
 défaut.
+
+**Conséquence pour le sommet seul.** Au Moucherotte (DEM 1862 m), seuls 800 et 700 hPa restent au
+sommet : la formule V0, qui cherche la base des nuages sous le sommet dans le profil du sommet, ne
+la trouve plus. Les chemins sommet seul (`get_forecast`, `get_week_forecast`) encore appelés par
+les endpoints rendraient donc « none » partout. La story 11.4 branche les endpoints sur la zone et
+lit la couche dans la vallée : **la 11.3 ne se livre pas sans la 11.4**.
 
 ### Point de rosée : Magnus
 

@@ -950,16 +950,54 @@ async def test_get_forecast_area_maille_incomplete_devient_unavailable_sans_cass
 
 
 @pytest.mark.asyncio
-async def test_get_forecast_area_elevation_manquante_marque_la_maille_indisponible() -> None:
+async def test_get_forecast_area_maille_d_anneau_sans_altitude_est_ecartee() -> None:
+    elevations = [1862.0, 1500.0, 1200.0, 215.0, 244.0, 800.0, 900.0, 1100.0, 1300.0]
+    response = _area_response([_make_hourly() for _ in range(9)], elevations)
+    response.json.return_value[3]["elevation"] = None
+    provider = OpenMeteoProvider(client=_area_client(response))
+
+    area = await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-15", hour=6)
+
+    # La maille 3 n'est plus candidate à la vallée ; les huit autres restent alignées.
+    assert len(area.points) == len(area.weather) == 8
+    assert [p.elevation_m for p in area.points] == [
+        1862.0,
+        1500.0,
+        1200.0,
+        244.0,
+        800.0,
+        900.0,
+        1100.0,
+        1300.0,
+    ]
+    assert all(isinstance(w, WeatherData) for w in area.weather)
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_sommet_sans_altitude_leve_weather_data_incomplete() -> None:
     response = _area_response([_make_hourly() for _ in range(9)])
-    response.json.return_value[2].pop("elevation")
+    response.json.return_value[0].pop("elevation")
     provider = OpenMeteoProvider(client=_area_client(response))
 
     with pytest.raises(WeatherDataIncompleteError) as error:
         await provider.get_forecast_area(lat=45.147603, lng=5.639453, date="2026-10-15", hour=6)
 
-    # Sans altitude de maille, la zone ne peut pas choisir sa vallée : l'appel échoue.
+    # Sans altitude du sommet, ses niveaux ne peuvent pas être filtrés : la zone échoue.
     assert error.value.field == "elevation"
+
+
+@pytest.mark.asyncio
+async def test_get_week_forecast_area_maille_d_anneau_sans_altitude_est_ecartee() -> None:
+    response = _area_response([_make_hourly() for _ in range(9)])
+    response.json.return_value[5]["elevation"] = "inconnue"
+    provider = OpenMeteoProvider(client=_area_client(response))
+
+    area = await provider.get_week_forecast_area(
+        lat=45.147603, lng=5.639453, start_date="2026-10-15", hours=(6,)
+    )
+
+    assert len(area.points) == 8
+    assert all(len(cells) == 8 for by_hour in area.cells.values() for cells in by_hour.values())
 
 
 @pytest.mark.asyncio

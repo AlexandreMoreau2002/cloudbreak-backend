@@ -82,7 +82,7 @@ class WeatherData:
 
 @dataclass
 class AreaPoint:
-    """Une maille de la zone : coordonnées demandées et altitude de la maille (m, Open-Meteo)."""
+    """Une maille de la zone : coordonnées demandées et altitude DEM 90 m du point (m)."""
 
     lat: float
     lng: float
@@ -93,9 +93,10 @@ class AreaPoint:
 class ForecastArea:
     """Une heure sur toute la zone, telle que le provider la renvoie.
 
-    `points` et `weather` sont parallèles ; l'indice 0 est le sommet, les indices 1 à 8 sont
-    l'anneau (du nord, puis tous les 45 degrés dans le sens horaire). Une maille dont une donnée
-    critique manque est une UnavailableWeather : elle n'invalide pas les autres.
+    `points` et `weather` sont parallèles ; l'indice 0 est le sommet, les suivants sont l'anneau
+    (du nord, puis tous les 45 degrés dans le sens horaire), sans les mailles dont l'altitude
+    manque. Une maille dont une donnée critique manque est une UnavailableWeather : elle
+    n'invalide pas les autres.
     """
 
     points: list[AreaPoint]

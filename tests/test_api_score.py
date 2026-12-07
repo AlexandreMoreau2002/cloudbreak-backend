@@ -20,7 +20,12 @@ from httpx import ASGITransport, AsyncClient
 from app.main import app
 from app.core.dependencies import get_current_user, get_redis
 from app.db.session import get_db
-from app.domain.weather_types import PressureLevelData, WeatherData
+from app.domain.weather_types import (
+    PressureLevelData,
+    UnavailableWeather,
+    WeatherData,
+    WeatherDataIncompleteError,
+)
 
 
 MOCK_USER = {"id": "user-123", "email": "alex@test.com"}
@@ -587,3 +592,148 @@ async def test_score_week_rate_limit_also_applies_to_premium_user() -> None:
     assert response.status_code == 429
     assert response.json()["code"] == "RATE_LIMIT_EXCEEDED"
     mock_redis.eval.assert_awaited_once()
+
+
+# ── Story 11.1 : cloud_base nullable, 503 sur donnée critique, cellule indisponible ──
+
+
+@pytest.mark.asyncio
+async def test_score_cloud_base_none_est_expose_en_null(auth_override: None) -> None:
+    clear = WeatherData(**{**MOCK_WEATHER.__dict__, "cloud_base": None, "cloud_cover_low": 0.0})
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        new_callable=AsyncMock,
+        return_value=clear,
+    )
+    mock_db = AsyncMock()
+    mock_db.add = MagicMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+    with patch_peak, patch_weather:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score", params={"peak_id": "peak-1", "date": "2026-12-06", "hour": 12}
+            )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["available"] is True
+    assert body["cloud_base"] is None
+    assert body["conditions"]["cloud_base_m"] is None
+    assert body["cloud_layer_viz"]["cloud_base"] is None
+    assert body["verdict"] == "none"
+    assert body["context_code"] == "score.context.none.clear_sky"
+    persisted = mock_db.add.call_args.args[0]
+    assert persisted.cloud_base is None
+
+
+@pytest.mark.asyncio
+async def test_score_donnee_critique_manquante_renvoie_503(auth_override: None) -> None:
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        new_callable=AsyncMock,
+        side_effect=WeatherDataIncompleteError("cloud_cover_low"),
+    )
+    with patch_peak, patch_weather:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score", params={"peak_id": "peak-1", "date": "2026-12-06", "hour": 12}
+            )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == {
+        "detail": "Données météo indisponibles",
+        "code": "WEATHER_UNAVAILABLE",
+    }
+
+
+@pytest.mark.asyncio
+async def test_score_week_marque_seule_la_cellule_incomplete_indisponible(
+    auth_override: AsyncMock,
+) -> None:
+    broken_date = (WEEK_START_DATE + timedelta(days=2)).isoformat()
+    week = {day: dict(by_hour) for day, by_hour in MOCK_WEEK.items()}
+    week[broken_date][12] = UnavailableWeather(missing_field="cloud_cover_low")
+    mock_db = AsyncMock()
+    mock_db.add_all = MagicMock()
+    mock_db.commit = AsyncMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_week_forecast",
+        new_callable=AsyncMock,
+        return_value=week,
+    )
+
+    with patch_peak, patch_weather:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score/week",
+                params={"peak_id": "peak-1", "start_date": WEEK_START_DATE.isoformat()},
+            )
+
+    assert response.status_code == 200
+    by_date = response.json()["by_date"]
+    assert by_date[broken_date]["12"] == {
+        "available": False,
+        "score": None,
+        "reason_code": "score.unavailable.weather_incomplete",
+        "missing_field": "cloud_cover_low",
+    }
+    cells = [cell for by_hour in by_date.values() for cell in by_hour.values()]
+    assert len(cells) == 63
+    assert [cell["available"] for cell in cells].count(False) == 1
+    assert all(cell["score"] is not None for cell in cells if cell["available"])
+    persisted = mock_db.add_all.call_args.args[0]
+    assert len(persisted) == 62
+    available_ids = {cell["prediction_id"] for cell in cells if cell["available"]}
+    assert {str(prediction.id) for prediction in persisted} == available_ids
+
+
+@pytest.mark.asyncio
+async def test_score_week_toute_la_semaine_indisponible_ne_persiste_rien(
+    auth_override: AsyncMock,
+) -> None:
+    week = {
+        day: {hour: UnavailableWeather(missing_field="wind_speed_10m") for hour in WEEK_HOURS}
+        for day in MOCK_WEEK
+    }
+    mock_db = AsyncMock()
+    mock_db.add_all = MagicMock()
+    mock_db.commit = AsyncMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_week_forecast",
+        new_callable=AsyncMock,
+        return_value=week,
+    )
+
+    with patch_peak, patch_weather:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score/week",
+                params={"peak_id": "peak-1", "start_date": WEEK_START_DATE.isoformat()},
+            )
+
+    assert response.status_code == 200
+    cells = [cell for by_hour in response.json()["by_date"].values() for cell in by_hour.values()]
+    assert all(cell["available"] is False for cell in cells)
+    mock_db.add_all.assert_not_called()

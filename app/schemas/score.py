@@ -1,5 +1,7 @@
 """Schémas Pydantic v2 — endpoint score."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -13,7 +15,9 @@ class PressureLevelSchema(BaseModel):
 
 class ScoreCloudLayerVizSchema(BaseModel):
     summit_altitude: int = Field(description="Altitude du sommet en mètres")
-    cloud_base: int = Field(description="Altitude de la base des nuages en mètres")
+    cloud_base: int | None = Field(
+        description="Altitude de la base des nuages en mètres, null si aucun niveau saturé"
+    )
     pressure_levels: list[PressureLevelSchema] = Field(
         default_factory=list,
         description="Profil vertical utilisé pour le diagramme couche/sommet",
@@ -26,7 +30,9 @@ class ScoreConditionsSchema(BaseModel):
     wind_score: float = Field(description="Composante vent (0.0-1.0)")
     inversion_score: float = Field(description="Composante inversion thermique (0.0-1.0)")
     pressure_score: float = Field(description="Composante pression atmosphérique (0.0-1.0)")
-    cloud_base_m: int = Field(description="Altitude réelle de la base des nuages en mètres")
+    cloud_base_m: int | None = Field(
+        description="Altitude réelle de la base des nuages en mètres, null si aucun niveau saturé"
+    )
     humidity_pct: float = Field(description="Humidité relative 2m en %")
     wind_speed_kmh: float = Field(description="Vitesse du vent 10m en km/h")
     inversion_delta_c: float = Field(description="Delta T 850hPa - 925hPa en °C")
@@ -36,6 +42,9 @@ class ScoreConditionsSchema(BaseModel):
 
 
 class ScoreResponse(BaseModel):
+    available: Literal[True] = Field(
+        default=True, description="Toujours true : la cellule est calculée"
+    )
     score: int = Field(ge=0, le=100, description="Score de probabilité en %")
     verdict: str = Field(description="none | high | medium | low")
     label_code: str = Field(description="Clé i18n stable associée au verdict")
@@ -44,7 +53,12 @@ class ScoreResponse(BaseModel):
         default_factory=dict,
         description="Paramètres interpolables pour le message contextuel",
     )
-    cloud_base: int = Field(description="Altitude de la base des nuages en mètres")
+    cloud_base: int | None = Field(
+        description=(
+            "Altitude de la base des nuages en mètres ; null = aucun niveau saturé détecté "
+            "(jamais une valeur par défaut)"
+        )
+    )
     peak_slug: str = Field(description="Slug du sommet pour le deep link")
     prediction_id: str = Field(
         description="Id de la prédiction persistée, référencée par une validation terrain"
@@ -69,7 +83,23 @@ class ScoreResponse(BaseModel):
     peak_region: str | None = None
 
 
+class UnavailableScoreCell(BaseModel):
+    """Cellule horaire non calculable : une donnée critique manque chez le fournisseur.
+
+    Ce n'est pas un verdict météo : ni score, ni verdict, ni code de raison météo.
+    Aucune ligne `predictions` n'existe pour cette cellule.
+    """
+
+    available: Literal[False] = False
+    score: None = None
+    reason_code: str = Field(
+        default="score.unavailable.weather_incomplete",
+        description="Clé i18n stable : donnée météo incomplète",
+    )
+    missing_field: str = Field(description="Variable fournisseur absente ou invalide")
+
+
 class WeekScoreResponse(BaseModel):
     """Ensemble complet des scores horaires utiles pour une semaine."""
 
-    by_date: dict[str, dict[int, ScoreResponse]]
+    by_date: dict[str, dict[int, ScoreResponse | UnavailableScoreCell]]

@@ -892,7 +892,7 @@ class TestCloudBaseNullable:
 
 
 class TestNonRegressionV0:
-    """Les scores et verdicts numériques de la V0 restent identiques (11.1 ne change que les codes)."""
+    """Scores et verdicts numériques de la V0 inchangés (11.1 ne change que les codes)."""
 
     def test_golden_v0(self) -> None:
         import json

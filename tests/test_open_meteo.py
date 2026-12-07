@@ -505,3 +505,10 @@ def test_fixture_moucherotte_6_decembre_sans_valeur_par_defaut() -> None:
     assert cell.cloud_cover_low == 0.0
     assert cell.cloud_base is None
     assert cell.pressure == pytest.approx(824.1)
+
+
+def test_horodatages_absents_ou_invalides_levent_value_error() -> None:
+    with pytest.raises(ValueError):
+        OpenMeteoProvider._hourly_indexes({})
+    with pytest.raises(ValueError):
+        OpenMeteoProvider._hourly_indexes({"time": [None]})

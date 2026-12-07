@@ -1,6 +1,6 @@
 """Schémas Pydantic v2 — endpoint score."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -102,4 +102,9 @@ class UnavailableScoreCell(BaseModel):
 class WeekScoreResponse(BaseModel):
     """Ensemble complet des scores horaires utiles pour une semaine."""
 
-    by_date: dict[str, dict[int, ScoreResponse | UnavailableScoreCell]]
+    by_date: dict[
+        str,
+        dict[
+            int, Annotated[ScoreResponse | UnavailableScoreCell, Field(discriminator="available")]
+        ],
+    ]

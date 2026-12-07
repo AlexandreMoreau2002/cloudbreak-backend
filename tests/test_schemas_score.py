@@ -137,7 +137,7 @@ def test_week_response_mixes_available_and_unavailable_cells() -> None:
         {
             "by_date": {
                 "2026-12-06": {
-                    6: _minimal_score_payload(),
+                    6: _minimal_score_payload(available=True),
                     8: {
                         "available": False,
                         "score": None,
@@ -153,3 +153,20 @@ def test_week_response_mixes_available_and_unavailable_cells() -> None:
     assert isinstance(cells[6], ScoreResponse)
     assert isinstance(cells[8], UnavailableScoreCell)
     assert week.model_dump()["by_date"]["2026-12-06"][8]["available"] is False
+
+
+def test_week_cell_union_is_discriminated_by_available_in_openapi() -> None:
+    schema = WeekScoreResponse.model_json_schema()
+    cell_schema = schema["properties"]["by_date"]["additionalProperties"]["additionalProperties"]
+
+    assert cell_schema["discriminator"]["propertyName"] == "available"
+
+
+def test_week_cell_without_available_is_rejected() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    payload = _minimal_score_payload()  # sans "available"
+
+    with pytest.raises(ValidationError):
+        WeekScoreResponse.model_validate({"by_date": {"2026-12-06": {6: payload}}})

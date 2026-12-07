@@ -5,6 +5,7 @@ Couvre :
 - _estimate_cloud_base_skewt : détection Skew-T (RH + dew point spread)
 - OpenMeteoProvider.get_forecast : appel HTTP mocké → WeatherData normalisé
 - Paramètre hour : index dans les données horaires
+- Story 11.1 : plus aucune valeur par défaut, WeatherDataIncompleteError explicite
 """
 
 from datetime import date, datetime, timedelta
@@ -12,7 +13,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.domain.weather_types import PressureLevelData
+from app.domain.weather_types import (
+    PressureLevelData,
+    UnavailableWeather,
+    WeatherData,
+    WeatherDataIncompleteError,
+)
 from app.services.weather_providers.open_meteo import (
     OpenMeteoProvider,
     _estimate_cloud_base_skewt,
@@ -46,15 +52,15 @@ class TestEstimateCloudBaseSkewt:
     Méthode Skew-T : premier niveau (bottom-up) où RH >= 88% ET T-Td < 2°C.
     """
 
-    def test_ciel_clair_retourne_5000(self) -> None:
-        """Aucun niveau ne satisfait les critères → ciel clair → 5000m."""
+    def test_aucun_niveau_sature_retourne_none(self) -> None:
+        """Aucun niveau ne satisfait les critères → None (plus de sentinelle 5000)."""
         levels = [
             make_level(925, 800, relative_humidity=70.0, dew_point_spread=5.0),
             make_level(850, 1500, relative_humidity=60.0, dew_point_spread=6.0),
             make_level(800, 1950, relative_humidity=50.0, dew_point_spread=8.0),
             make_level(700, 3000, relative_humidity=40.0, dew_point_spread=10.0),
         ]
-        assert _estimate_cloud_base_skewt(levels) == 5000
+        assert _estimate_cloud_base_skewt(levels) is None
 
     def test_nuage_bas_925hpa(self) -> None:
         """RH >= 88% ET T-Td < 2°C à 925 hPa → base = altitude de ce niveau."""
@@ -94,7 +100,7 @@ class TestEstimateCloudBaseSkewt:
             make_level(800, 1950, relative_humidity=50.0, dew_point_spread=8.0),
             make_level(700, 3000, relative_humidity=40.0, dew_point_spread=10.0),
         ]
-        assert _estimate_cloud_base_skewt(levels) == 5000
+        assert _estimate_cloud_base_skewt(levels) is None
 
     def test_spread_ok_mais_rh_insuffisant(self) -> None:
         """T-Td < 2°C mais RH < 88% → pas de nuage."""
@@ -104,7 +110,7 @@ class TestEstimateCloudBaseSkewt:
             make_level(800, 1950, relative_humidity=50.0, dew_point_spread=0.5),
             make_level(700, 3000, relative_humidity=40.0, dew_point_spread=0.3),
         ]
-        assert _estimate_cloud_base_skewt(levels) == 5000
+        assert _estimate_cloud_base_skewt(levels) is None
 
 
 # ── OpenMeteoProvider ─────────────────────────────────────────────────────────
@@ -203,7 +209,7 @@ async def test_get_forecast_retourne_weather_data() -> None:
     result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15")
 
     assert result.month == 10
-    assert 0 < result.cloud_base <= 5000
+    assert result.cloud_base is None
     assert 0.0 <= result.humidity <= 100.0
     assert result.wind_speed >= 0.0
     assert len(result.pressure_levels) == 4
@@ -366,3 +372,136 @@ async def test_get_week_forecast_uses_timestamps_after_autumn_dst_transition() -
     expected_index = timestamps.index("2026-10-30T06:00")
     assert result["2026-10-30"][6].wind_speed == pytest.approx(float(expected_index))
     assert mock_client.get.await_count == 1
+
+
+# ── Story 11.1 : plus de valeurs par défaut silencieuses ─────────────────────
+
+REQUIRED_FIELDS = [
+    "relative_humidity_2m",
+    "wind_speed_10m",
+    "surface_pressure",
+    "temperature_2m",
+    "cloud_cover_low",
+    *[
+        f"{name}_{p}hPa"
+        for p in (925, 850, 800, 700)
+        for name in (
+            "temperature",
+            "relative_humidity",
+            "geopotential_height",
+            "dew_point",
+        )
+    ],
+]
+
+
+def _client_returning(hourly: dict) -> AsyncMock:
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.get = AsyncMock(return_value=_make_mock_response(hourly))
+    return mock_client
+
+
+@pytest.mark.parametrize("field", REQUIRED_FIELDS)
+@pytest.mark.asyncio
+async def test_champ_absent_leve_weather_data_incomplete(field: str) -> None:
+    hourly = _make_hourly()
+    del hourly[field]
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15")
+
+    assert error.value.field == field
+
+
+@pytest.mark.parametrize("field", REQUIRED_FIELDS)
+@pytest.mark.asyncio
+async def test_valeur_null_leve_weather_data_incomplete(field: str) -> None:
+    hourly = _make_hourly()
+    hourly[field][6] = None
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert error.value.field == field
+
+
+@pytest.mark.asyncio
+async def test_tableau_trop_court_leve_weather_data_incomplete() -> None:
+    hourly = _make_hourly()
+    hourly["cloud_cover_low"] = [10.0] * 3
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    with pytest.raises(WeatherDataIncompleteError):
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+
+@pytest.mark.asyncio
+async def test_valeur_non_numerique_leve_weather_data_incomplete() -> None:
+    hourly = _make_hourly()
+    hourly["wind_speed_10m"][6] = "fort"
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert error.value.field == "wind_speed_10m"
+
+
+@pytest.mark.asyncio
+async def test_cloud_cover_low_absent_ne_devient_pas_zero() -> None:
+    """Ancien comportement : champ absent => cloud_cover_low 0.0 => verdict none."""
+    hourly = _make_hourly()
+    del hourly["cloud_cover_low"]
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    with pytest.raises(WeatherDataIncompleteError):
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15")
+
+
+@pytest.mark.asyncio
+async def test_week_cellule_incomplete_devient_unavailable_les_autres_restent() -> None:
+    hourly = _make_week_hourly()
+    # 2026-10-14 à 12 h : index = 2 * 24 + 12
+    hourly["cloud_cover_low"][2 * 24 + 12] = None
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    result = await provider.get_week_forecast(45.83, 6.86, "2026-10-12", (10, 12, 14))
+
+    broken = result["2026-10-14"][12]
+    assert isinstance(broken, UnavailableWeather)
+    assert broken.missing_field == "cloud_cover_low"
+    unavailable = [
+        (day, hour)
+        for day, by_hour in result.items()
+        for hour, cell in by_hour.items()
+        if isinstance(cell, UnavailableWeather)
+    ]
+    assert unavailable == [("2026-10-14", 12)]
+    assert isinstance(result["2026-10-14"][10], WeatherData)
+    assert isinstance(result["2026-10-14"][14], WeatherData)
+
+
+def test_fixture_moucherotte_6_decembre_sans_valeur_par_defaut() -> None:
+    """Rejeu sans réseau du relevé du 6/12/2026 à 12 h : donnée complète, aucune sentinelle."""
+    import json
+    from pathlib import Path
+
+    raw = json.loads(
+        (Path(__file__).parent / "fixtures" / "moucherotte_2026-12-06.json").read_text()
+    )
+    forecast = next(
+        f for f in raw["forecasts"] if f["site"] == "sommet" and "exact" in f["request_type"]
+    )
+    hourly = forecast["hourly"]
+
+    cell = OpenMeteoProvider._weather_from_hourly(
+        hourly, "2026-12-06", hourly["time"].index("2026-12-06T12:00")
+    )
+
+    assert cell.cloud_cover_low == 0.0
+    assert cell.cloud_base is None
+    assert cell.pressure == pytest.approx(824.1)

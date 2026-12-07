@@ -16,6 +16,8 @@ WeatherData — champs normalisés :
   cloud_cover_low     : float  couverture nuageuse basse en % (0-100)
   month               : int    mois de la prévision (1-12) — pour la saisonnalité
   pressure_levels     : list   profil vertical complet (PressureLevelData)
+
+Aucune valeur par défaut : une donnée absente lève WeatherDataIncompleteError.
 """
 
 from abc import ABC, abstractmethod
@@ -77,6 +79,9 @@ class WeatherProvider(ABC):
 
         Returns:
             WeatherData normalisé — même structure quel que soit le provider
+
+        Raises:
+            WeatherDataIncompleteError : une donnée utilisée par le calcul est absente
         """
 
     @abstractmethod
@@ -86,5 +91,8 @@ class WeatherProvider(ABC):
         lng: float,
         start_date: str,
         hours: tuple[int, ...],
-    ) -> dict[str, dict[int, WeatherData]]:
-        """Retourne les prévisions utiles de sept jours en un appel provider."""
+    ) -> dict[str, dict[int, WeatherData | UnavailableWeather]]:
+        """Retourne les prévisions utiles de sept jours en un appel provider.
+
+        Une cellule dont une donnée critique manque est renvoyée en UnavailableWeather.
+        """

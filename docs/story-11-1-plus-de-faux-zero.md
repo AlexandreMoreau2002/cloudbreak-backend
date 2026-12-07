@@ -44,6 +44,19 @@ Cellule indisponible (uniquement dans `/score/week`, sans ligne `predictions`) :
 
 `/score` : même cas = HTTP 503, `{"detail": "...", "code": "WEATHER_UNAVAILABLE"}`.
 
+## Quels champs sont critiques
+
+Un champ « critique » absent, hors tableau, `null`, booléen ou non numérique rend la cellule
+indisponible (`WeatherDataIncompleteError(champ)`). Un horodatage manquant pour (date, heure)
+la rend aussi indisponible, avec `missing_field = "time"` (seule cette cellule, pas la semaine).
+
+- **`temperature_2m` n'est plus critique.** Il n'entre pas dans le calcul :
+  `WeatherData.temperature_2m: float | None`, lu sans erreur s'il manque. Il redeviendra critique
+  quand une story l'utilisera (sans doute 11.4, profil de vallée).
+- **Niveaux 800 et 700 hPa : comportement strict conservé.** Ils servent au balayage Skew-T. Un
+  niveau manquant pourrait masquer une couche saturée et fabriquer un faux « aucun niveau
+  saturé » (`cloud_base = null`) : mieux vaut une cellule indisponible qu'un faux zéro.
+
 ## Codes de raison (barrière « aucun nuage sous le sommet »)
 
 - `none.clear_sky` : `cloud_cover_low < 45` (prioritaire, y compris si `cloud_base` est null).
@@ -60,6 +73,14 @@ Nouvelles clés `weather:v2:{lat}:{lng}:{date}:{hour}` et `weather:week:v2:{lat}
 aucune ancienne entrée contenant 5000 n'est relue (les anciennes expirent seules, TTL 30 min).
 Une cellule indisponible est sérialisée (`missing_field`) et restaurée à la lecture.
 
+TTL de la semaine (`app/services/weather.py`) :
+
+- semaine complète : `WEEK_CACHE_TTL` = 1 800 s (inchangé) ;
+- au moins une cellule `UnavailableWeather` : `WEEK_CACHE_TTL_DEGRADED` = 120 s, pour qu'un trou
+  fournisseur transitoire ne soit pas servi 30 minutes à tous les utilisateurs du sommet (revue
+  sécurité). Le TTL d'une heure seule (`weather:v2:*`) reste 1 800 s : une heure incomplète lève
+  une erreur et n'est jamais mise en cache.
+
 ## Migration
 
 `alembic/versions/f3a4b5c6d7e8_make_prediction_cloud_base_nullable.py` (après `e7f8a9b0c1d2`) :
@@ -70,13 +91,16 @@ Vérifiée sur base vide (Postgres 16 : upgrade head, downgrade -1, upgrade head
 
 `app/domain/{weather_types,score,score_context,score_components}.py`,
 `app/services/weather_providers/open_meteo.py`, `app/services/weather.py`,
-`app/schemas/score.py`, `app/api/v1/endpoints/score.py`, `app/models/prediction.py`, migration,
+`app/schemas/score.py` (union discriminée par `Field(discriminator="available")` : une cellule sans `available` est rejetée à la validation), `app/api/v1/endpoints/score.py`, `app/models/prediction.py`, migration,
 `http/score.http`.
 
 ## Tests
 
-`test_score` (nullable, non-régression V0), `test_score_context_*`, `test_open_meteo` (21 champs
+`test_score` (nullable ; non-régression V0 sur 687 cas : grille de 672 + 15 cas limites de seuils
+autour de 44,9/45/45,1/54,9/55/55,1 % de couverture, sommet - 151/-150/-149/-1/0, vent 19,9/20/20,1,
+inversion nulle ; table régénérable avec `tests/fixtures/generate_score_v0_golden.py`, à exécuter
+contre le code de `develop`), `test_score_context_*`, `test_open_meteo` (champs critiques
 absents/null, tableau court, non numérique, semaine avec une cellule cassée, fixture Moucherotte),
-`test_weather` (clés v2, aller-retour cache), `test_schemas_score`, `test_api_score` (503, semaine
+`test_weather` (clés v2, aller-retour cache, TTL 1 800 s / 120 s), `test_schemas_score` (union discriminée sur `available`, visible dans l'OpenAPI), `test_api_score` (503, semaine
 partielle), `test_prediction_model`, `test_migration_prediction_cloud_base_nullable`,
 `tests/features/test_feature_score_incomplete_weather_flow.py`.

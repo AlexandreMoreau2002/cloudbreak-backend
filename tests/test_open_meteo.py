@@ -161,6 +161,7 @@ def _make_hourly(
         "dew_point_850hPa": [temp_850 - level_850[2]] * 24,
         "dew_point_800hPa": [(temp_850 - 1) - level_800[2]] * 24,
         "dew_point_700hPa": [(temp_850 - 3) - level_700[2]] * 24,
+        "time": [f"2026-10-15T{hour:02d}:00" for hour in range(24)],
     }
     return hourly
 
@@ -506,11 +507,75 @@ def test_fixture_moucherotte_6_decembre_sans_valeur_par_defaut() -> None:
     assert cell.pressure == pytest.approx(824.1)
 
 
-def test_horodatages_absents_ou_invalides_levent_value_error() -> None:
+def test_horodatages_absents_levent_value_error() -> None:
     with pytest.raises(ValueError):
         OpenMeteoProvider._hourly_indexes({})
-    with pytest.raises(ValueError):
-        OpenMeteoProvider._hourly_indexes({"time": [None]})
+
+
+def test_horodatage_null_est_ignore_sans_invalider_les_autres() -> None:
+    indexes = OpenMeteoProvider._hourly_indexes(
+        {"time": ["2026-10-15T05:00", None, "2026-10-15T07:00"]}
+    )
+
+    assert indexes == {("2026-10-15", 5): 0, ("2026-10-15", 7): 2}
+
+
+@pytest.mark.asyncio
+async def test_semaine_avec_horodatage_null_marque_seulement_sa_cellule() -> None:
+    hourly = _make_week_hourly()
+    hourly["time"][6] = None
+
+    week = await _provider_for(hourly).get_week_forecast(
+        lat=45.83, lng=6.86, start_date="2026-10-12", hours=(6, 7)
+    )
+
+    assert week["2026-10-12"][6] == UnavailableWeather(missing_field="time")
+    assert isinstance(week["2026-10-12"][7], WeatherData)
+
+
+def _provider_for(hourly: dict) -> OpenMeteoProvider:
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.get = AsyncMock(return_value=_make_mock_response(hourly))
+    return OpenMeteoProvider(client=mock_client)
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_jour_passage_heure_hiver_lit_la_bonne_heure() -> None:
+    """25 octobre 2026 : 02:00 existe deux fois, 06:00 est à l'index 7."""
+    timestamps = _make_dst_week_timestamps(date(2026, 10, 25), date(2026, 10, 25), spring=False)
+    hourly = _make_hourly_for_timestamps(timestamps[:25])
+
+    result = await _provider_for(hourly).get_forecast(
+        lat=45.83, lng=6.86, date="2026-10-25", hour=6
+    )
+
+    assert result.wind_speed == pytest.approx(7.0)
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_jour_passage_heure_ete_lit_23h() -> None:
+    """28 mars 2027 : journée de 23 h, 23:00 est à l'index 22 (plus de 503)."""
+    timestamps = _make_dst_week_timestamps(date(2027, 3, 28), date(2027, 3, 28), spring=True)
+    hourly = _make_hourly_for_timestamps(timestamps[:23])
+
+    result = await _provider_for(hourly).get_forecast(
+        lat=45.83, lng=6.86, date="2027-03-28", hour=23
+    )
+
+    assert result.wind_speed == pytest.approx(22.0)
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_heure_absente_leve_weather_data_incomplete_time() -> None:
+    hourly = _make_hourly()
+    hourly["time"][6] = None
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await _provider_for(hourly).get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert error.value.field == "time"
 
 
 @pytest.mark.parametrize("mode", ["absent", "null"])

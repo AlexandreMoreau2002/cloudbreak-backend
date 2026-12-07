@@ -187,15 +187,23 @@ class OpenMeteoProvider(WeatherProvider):
         indexes: dict[tuple[str, int], int] = {}
         for index, timestamp in enumerate(timestamps):
             if not isinstance(timestamp, str):
-                raise ValueError("Horodatage Open-Meteo invalide")
+                # Horodatage null : seule la cellule concernée deviendra indisponible ("time").
+                continue
             local_datetime = datetime.fromisoformat(timestamp)
             indexes.setdefault((local_datetime.date().isoformat(), local_datetime.hour), index)
         return indexes
 
     async def get_forecast(self, lat: float, lng: float, date: str, hour: int = 6) -> WeatherData:
-        """Retourne la prévision normalisée d'une heure sans changer le contrat existant."""
+        """Retourne la prévision normalisée d'une heure, repérée par son horodatage local.
+
+        L'index n'est jamais l'heure elle-même : un jour de changement d'heure compte 23 ou
+        25 valeurs. Une heure absente des horodatages lève WeatherDataIncompleteError("time").
+        """
         hourly = await self._get_hourly_payload(lat, lng, date, date)
-        return self._weather_from_hourly(hourly, date, hour)
+        index = self._hourly_indexes(hourly).get((date, hour))
+        if index is None:
+            raise WeatherDataIncompleteError("time")
+        return self._weather_from_hourly(hourly, date, index)
 
     async def get_week_forecast(
         self,

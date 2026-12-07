@@ -22,6 +22,8 @@ def test_weather_data_accepts_pressure_levels() -> None:
         temperature_850hpa=6.0,
         temperature_925hpa=3.0,
         pressure=1021.0,
+        pressure_msl=1021.0,
+        dew_point_2m=5.0,
         cloud_cover_low=70.0,
         month=3,
         pressure_levels=[level],
@@ -40,6 +42,8 @@ def test_weather_data_accepts_missing_cloud_base() -> None:
         temperature_850hpa=5.0,
         temperature_925hpa=7.0,
         pressure=1020.0,
+        pressure_msl=1020.0,
+        dew_point_2m=-1.0,
         cloud_cover_low=0.0,
         month=12,
     )

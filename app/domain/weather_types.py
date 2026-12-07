@@ -9,8 +9,8 @@ WeatherData — champs normalisés :
                         Skew-T ; None = aucun niveau saturé détecté (pas une altitude)
   humidity            : float  humidité relative 2m en % (0-100)
   wind_speed          : float  vitesse du vent 10m en km/h
-  temperature_2m      : float | None  température surface 2m (°C), non utilisée par le calcul
-                        (donc non critique : None si absente)
+  temperature_2m      : float  température surface 2m (°C) — story 11.4 : critique (indicateur
+                        d'inversion de vallée, règle du brouillard au sol)
   temperature_850hpa  : float  température à ~1500m / 850 hPa (°C)
   temperature_925hpa  : float  température à ~800m / 925 hPa (°C) — pour inversion
   pressure            : float  pression de surface en hPa
@@ -18,15 +18,14 @@ WeatherData — champs normalisés :
   month               : int    mois de la prévision (1-12) — pour la saisonnalité
   pressure_levels     : list   profil vertical (PressureLevelData) des niveaux situés au-dessus
                         du sol de la maille + 50 m (les niveaux souterrains sont écartés)
-  pressure_msl        : float | None  pression ramenée au niveau de la mer (hPa) — story 11.3,
-                        non consommée par le calcul avant la 11.4 (donc non critique)
-  cloud_cover         : float | None  couverture nuageuse totale en % — idem
-  dew_point_2m        : float | None  point de rosée 2 m (°C), formule de Magnus depuis
-                        temperature_2m et relative_humidity_2m — idem
+  pressure_msl        : float  pression ramenée au niveau de la mer (hPa) — story 11.4 : critique
+                        (composante pression lue en vallée)
+  dew_point_2m        : float  point de rosée 2 m (°C), formule de Magnus depuis temperature_2m
+                        et relative_humidity_2m — story 11.4 : critique (règle du brouillard)
+  cloud_cover         : float | None  couverture nuageuse totale en % — informatif, jamais lu
+                        par le score (le seul champ qui peut valoir None)
 
 Aucune valeur par défaut : une donnée critique absente lève WeatherDataIncompleteError.
-Les trois derniers champs valent None quand la donnée est absente : ils ne sont pas encore
-utilisés par le score et deviendront critiques avec la story 11.4.
 
 Zone (story 11.3) : get_forecast_area renvoie le sommet et un anneau de 8 points à 8 km, en un
 seul appel. Le service choisit la maille la plus basse comme « vallée » (domain/valley_profile).
@@ -68,16 +67,16 @@ class WeatherData:
     cloud_base: int | None
     humidity: float
     wind_speed: float
-    temperature_2m: float | None
+    temperature_2m: float
     temperature_850hpa: float
     temperature_925hpa: float
     pressure: float
+    pressure_msl: float
+    dew_point_2m: float
     cloud_cover_low: float
     month: int
     pressure_levels: list[PressureLevelData] = field(default_factory=list)
-    pressure_msl: float | None = None
     cloud_cover: float | None = None
-    dew_point_2m: float | None = None
 
 
 @dataclass
@@ -158,11 +157,18 @@ class WeatherProvider(ABC):
 
     @abstractmethod
     async def get_forecast_area(
-        self, lat: float, lng: float, date: str, hour: int = 6
+        self,
+        lat: float,
+        lng: float,
+        date: str,
+        hour: int = 6,
+        valley: AreaPoint | None = None,
     ) -> ForecastArea:
         """Retourne une heure pour le sommet et l'anneau de 8 points à 8 km, en un seul appel.
 
         Les mailles dont une donnée critique manque sont renvoyées en UnavailableWeather.
+        Avec `valley` (vallée déjà connue), seuls sommet et vallée sont interrogés : les points
+        renvoyés sont [sommet, vallée] (story 11.4, quota Open-Meteo).
         """
 
     @abstractmethod
@@ -172,5 +178,9 @@ class WeatherProvider(ABC):
         lng: float,
         start_date: str,
         hours: tuple[int, ...],
+        valley: AreaPoint | None = None,
     ) -> WeekForecastArea:
-        """Retourne les heures utiles de sept jours pour toute la zone, en un seul appel."""
+        """Retourne les heures utiles de sept jours pour toute la zone, en un seul appel.
+
+        Même règle `valley` que get_forecast_area.
+        """

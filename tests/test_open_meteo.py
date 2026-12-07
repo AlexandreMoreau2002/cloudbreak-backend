@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.domain.weather_types import (
+    AreaPoint,
     PressureLevelData,
     UnavailableWeather,
     WeatherData,
@@ -635,8 +636,8 @@ async def test_get_forecast_heure_absente_leve_weather_data_incomplete_time() ->
 
 @pytest.mark.parametrize("mode", ["absent", "null"])
 @pytest.mark.asyncio
-async def test_temperature_2m_absente_ne_rend_pas_la_cellule_indisponible(mode: str) -> None:
-    """temperature_2m n'entre pas dans le calcul : son absence n'invalide rien."""
+async def test_temperature_2m_absente_leve_weather_data_incomplete(mode: str) -> None:
+    """Story 11.4 : temperature_2m est critique (indicateur d'inversion, brouillard au sol)."""
     hourly = _make_hourly()
     if mode == "absent":
         del hourly["temperature_2m"]
@@ -644,10 +645,24 @@ async def test_temperature_2m_absente_ne_rend_pas_la_cellule_indisponible(mode: 
         hourly["temperature_2m"][6] = None
     provider = OpenMeteoProvider(client=_client_returning(hourly))
 
-    result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
 
-    assert result.temperature_2m is None
-    assert result.humidity == pytest.approx(75.0)
+    assert error.value.field == "temperature_2m"
+
+
+@pytest.mark.asyncio
+async def test_week_temperature_2m_nulle_rend_seulement_la_cellule_indisponible() -> None:
+    hourly = _make_week_hourly()
+    hourly["temperature_2m"][2 * 24 + 12] = None
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    result = await provider.get_week_forecast(
+        lat=45.83, lng=6.86, start_date="2026-10-12", hours=(6, 12)
+    )
+
+    assert result["2026-10-14"][12] == UnavailableWeather(missing_field="temperature_2m")
+    assert isinstance(result["2026-10-14"][6], WeatherData)
 
 
 @pytest.mark.asyncio
@@ -838,18 +853,29 @@ async def test_champs_de_surface_11_3_et_point_de_rosee_2m() -> None:
 
 
 @pytest.mark.asyncio
-async def test_champs_11_3_absents_valent_none_sans_rendre_la_cellule_indisponible() -> None:
+async def test_pression_msl_absente_leve_weather_data_incomplete() -> None:
+    """Story 11.4 : pressure_msl est critique (composante pression lue en vallée)."""
     hourly = _make_hourly()
     del hourly["pressure_msl"]
+    provider = OpenMeteoProvider(client=_client_returning(hourly))
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+    assert error.value.field == "pressure_msl"
+
+
+@pytest.mark.asyncio
+async def test_cloud_cover_total_absent_vaut_none_sans_rendre_la_cellule_indisponible() -> None:
+    """Seul champ facultatif : la couverture totale est informative, jamais lue par le score."""
+    hourly = _make_hourly()
     hourly["cloud_cover"][6] = None
-    hourly["temperature_2m"][6] = None
     provider = OpenMeteoProvider(client=_client_returning(hourly))
 
     result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
 
-    assert result.pressure_msl is None
     assert result.cloud_cover is None
-    assert result.dew_point_2m is None
+    assert result.dew_point_2m is not None
 
 
 @pytest.mark.asyncio
@@ -864,15 +890,16 @@ async def test_point_de_rosee_2m_egal_a_la_temperature_a_saturation() -> None:
 
 
 @pytest.mark.asyncio
-async def test_humidite_2m_hors_plage_donne_un_point_de_rosee_2m_none() -> None:
+async def test_humidite_2m_hors_plage_leve_weather_data_incomplete() -> None:
+    """Pas de point de rosée sans humidité valide : plus de None silencieux (story 11.4)."""
     hourly = _make_hourly()
     hourly["relative_humidity_2m"][6] = 120.0
     provider = OpenMeteoProvider(client=_client_returning(hourly))
 
-    result = await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
 
-    assert result.humidity == pytest.approx(120.0)  # valeur lue telle quelle (V0 inchangé)
-    assert result.dew_point_2m is None
+    assert error.value.field == "relative_humidity_2m"
 
 
 # ── Story 11.3 : appel de zone (sommet + anneau de 8 points, un seul appel) ───
@@ -1106,3 +1133,84 @@ def test_corps_de_requete_simple_reste_un_seul_couple_de_coordonnees() -> None:
     params = client.get.call_args.kwargs["params"]
     assert params["latitude"] == "45.83"
     assert params["longitude"] == "6.86"
+
+
+# ── Story 11.4 : paire sommet + vallée connue (2 points au lieu de 9) ─────────
+
+SUMMIT_LAT, SUMMIT_LNG = 45.147603, 5.639453
+KNOWN_VALLEY = AreaPoint(lat=45.2, lng=5.7, elevation_m=213.0)
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_avec_vallee_connue_interroge_deux_points() -> None:
+    hourlies = [_make_hourly(), _make_hourly()]
+    client = _area_client(_area_response(hourlies, [1862.0, 213.0]))
+    provider = OpenMeteoProvider(client=client)
+
+    area = await provider.get_forecast_area(
+        lat=SUMMIT_LAT, lng=SUMMIT_LNG, date="2026-10-15", hour=12, valley=KNOWN_VALLEY
+    )
+
+    assert client.get.await_count == 1
+    params = client.get.call_args.kwargs["params"]
+    assert params["latitude"].split(",") == ["45.147603", "45.2"]
+    assert params["longitude"].split(",") == ["5.639453", "5.7"]
+    assert [(p.lat, p.lng, p.elevation_m) for p in area.points] == [
+        (SUMMIT_LAT, SUMMIT_LNG, 1862.0),
+        (45.2, 5.7, 213.0),
+    ]
+    assert len(area.weather) == 2
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_vallee_egale_au_sommet_demande_un_point_et_le_duplique() -> None:
+    """Le sommet est sa propre vallée : un seul point demandé, lu aux indices 0 et 1."""
+    summit_as_valley = AreaPoint(lat=SUMMIT_LAT, lng=SUMMIT_LNG, elevation_m=1862.0)
+    client = _client_returning(_make_hourly(), elevation=1862.0)
+    provider = OpenMeteoProvider(client=client)
+
+    area = await provider.get_forecast_area(
+        lat=SUMMIT_LAT, lng=SUMMIT_LNG, date="2026-10-15", hour=12, valley=summit_as_valley
+    )
+
+    params = client.get.call_args.kwargs["params"]
+    assert params["latitude"] == "45.147603"
+    assert len(area.points) == len(area.weather) == 2
+    assert area.points[0] == area.points[1]
+    assert area.weather[0] == area.weather[1]
+
+
+@pytest.mark.asyncio
+async def test_get_forecast_area_vallee_connue_sans_altitude_leve_weather_data_incomplete() -> None:
+    """En mode paire, aucune maille n'est écartée : la vallée est déjà choisie."""
+    response = _area_response([_make_hourly(), _make_hourly()], [1862.0, 213.0])
+    response.json.return_value[1]["elevation"] = None
+    provider = OpenMeteoProvider(client=_area_client(response))
+
+    with pytest.raises(WeatherDataIncompleteError) as error:
+        await provider.get_forecast_area(
+            lat=SUMMIT_LAT, lng=SUMMIT_LNG, date="2026-10-15", hour=12, valley=KNOWN_VALLEY
+        )
+
+    assert error.value.field == "elevation"
+
+
+@pytest.mark.asyncio
+async def test_get_week_forecast_area_avec_vallee_connue_interroge_deux_points() -> None:
+    hourly = _make_week_hourly()
+    client = _area_client(_area_response([hourly, hourly], [1862.0, 213.0]))
+    provider = OpenMeteoProvider(client=client)
+
+    area = await provider.get_week_forecast_area(
+        lat=SUMMIT_LAT,
+        lng=SUMMIT_LNG,
+        start_date="2026-10-12",
+        hours=(6, 12),
+        valley=KNOWN_VALLEY,
+    )
+
+    assert client.get.await_count == 1
+    assert len(client.get.call_args.kwargs["params"]["latitude"].split(",")) == 2
+    assert len(area.points) == 2
+    assert all(len(cells) == 2 for by_hour in area.cells.values() for cells in by_hour.values())
+    assert len(area.cells) == 7

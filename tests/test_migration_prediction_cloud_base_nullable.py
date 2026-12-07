@@ -52,6 +52,8 @@ def test_downgrade_fills_nulls_then_restores_not_null() -> None:
     statement = str(migration_op.execute.call_args.args[0])
     assert "UPDATE predictions" in statement
     assert "cloud_base IS NULL" in statement
+    parameters = migration_op.execute.call_args.args[0].compile().params
+    assert parameters == {"cloud_base": 5000.0}
     migration_op.alter_column.assert_called_once()
     assert migration_op.alter_column.call_args.kwargs["nullable"] is False
     names = [call[0] for call in migration_op.mock_calls]

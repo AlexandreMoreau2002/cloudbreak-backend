@@ -84,7 +84,7 @@ TTL de la semaine (`app/services/weather.py`) :
 ## Migration
 
 `alembic/versions/f3a4b5c6d7e8_make_prediction_cloud_base_nullable.py` (après `e7f8a9b0c1d2`) :
-`predictions.cloud_base` devient nullable. Downgrade : les NULL passent à 0.0 puis NOT NULL.
+`predictions.cloud_base` devient nullable. Downgrade : les NULL reprennent l'ancienne sentinelle 5000 puis NOT NULL.
 Vérifiée sur base vide (Postgres 16 : upgrade head, downgrade -1, upgrade head).
 
 ## Fichiers touchés

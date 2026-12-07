@@ -3,7 +3,7 @@ Tests du service météo avec cache Redis.
 
 Ce service :
 1. Reçoit une demande de prévision (lat, lng, date, hour)
-2. Vérifie le cache Redis (clé weather:{lat}:{lng}:{date}:{hour}, TTL 30min)
+2. Vérifie le cache Redis (clé weather:v2:{lat}:{lng}:{date}:{hour}, TTL 30min)
 3. Si cache HIT → retourne les données sans appeler l'API externe
 4. Si cache MISS → appelle le WeatherProvider, stocke en cache, retourne
 """
@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.domain.weather_types import WeatherData
+from app.domain.weather_types import UnavailableWeather, WeatherData
 from app.services.weather import WeatherService
 
 
@@ -60,7 +60,7 @@ def service(mock_redis: MagicMock, mock_provider: MagicMock) -> WeatherService:
 class TestCacheRedis:
     """
     Le cache Redis évite d'appeler l'API météo externe à chaque requête.
-    Clé : weather:{lat}:{lng}:{date}:{hour}  — TTL : 1 800 secondes (30 minutes)
+    Clé : weather:v2:{lat}:{lng}:{date}:{hour}  — TTL : 1 800 secondes (30 minutes)
     """
 
     @pytest.mark.asyncio
@@ -96,11 +96,11 @@ class TestCacheRedis:
     async def test_cle_redis_format_correct(
         self, service: WeatherService, mock_redis: MagicMock
     ) -> None:
-        """La clé Redis doit suivre le format weather:{lat}:{lng}:{date}:{hour}."""
+        """La clé Redis doit suivre le format weather:v2:{lat}:{lng}:{date}:{hour}."""
         mock_redis.get = AsyncMock(return_value=None)
         await service.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=8)
         cache_key = mock_redis.get.call_args[0][0]
-        assert cache_key.startswith("weather:")
+        assert cache_key.startswith("weather:v2:")
         assert "45.83" in cache_key
         assert "6.86" in cache_key
         assert "2026-10-15" in cache_key
@@ -176,4 +176,69 @@ class TestWeekCacheRedis:
     ) -> None:
         await service.get_week_forecast(45.83, 6.86, "2026-10-12", WEEK_HOURS)
 
-        assert mock_redis.get.call_args.args[0] == "weather:week:v1:45.83:6.86:2026-10-12"
+        assert mock_redis.get.call_args.args[0] == "weather:week:v2:45.83:6.86:2026-10-12"
+
+
+class TestStory111Cache:
+    """11.1 : clés v2 (aucune ancienne entrée avec 5000 relue) et cellules indisponibles."""
+
+    @pytest.mark.asyncio
+    async def test_single_cache_key_is_v2(
+        self, service: WeatherService, mock_redis: MagicMock
+    ) -> None:
+        await service.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=8)
+
+        assert mock_redis.get.call_args.args[0] == "weather:v2:45.83:6.86:2026-10-15:8"
+        assert mock_redis.setex.call_args.args[0] == "weather:v2:45.83:6.86:2026-10-15:8"
+
+    @pytest.mark.asyncio
+    async def test_old_v1_entries_are_never_read(
+        self, service: WeatherService, mock_redis: MagicMock
+    ) -> None:
+        old_entry = json.dumps({**asdict(SAMPLE_WEATHER), "cloud_base": 5000}).encode()
+
+        async def get(key: str) -> bytes | None:
+            return old_entry if key == "weather:45.83:6.86:2026-10-15:8" else None
+
+        mock_redis.get = AsyncMock(side_effect=get)
+
+        result = await service.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=8)
+
+        assert result.cloud_base == SAMPLE_WEATHER.cloud_base
+
+    @pytest.mark.asyncio
+    async def test_cloud_base_none_survives_the_cache_roundtrip(
+        self, mock_redis: MagicMock, mock_provider: MagicMock
+    ) -> None:
+        clear = WeatherData(**{**asdict(SAMPLE_WEATHER), "cloud_base": None})
+        mock_provider.get_forecast = AsyncMock(return_value=clear)
+        service = WeatherService(redis=mock_redis, provider=mock_provider)
+        await service.get_forecast(lat=1.0, lng=2.0, date="2026-10-15", hour=6)
+        stored = mock_redis.setex.call_args.args[2]
+        mock_redis.get = AsyncMock(return_value=stored.encode())
+
+        result = await service.get_forecast(lat=1.0, lng=2.0, date="2026-10-15", hour=6)
+
+        assert result.cloud_base is None
+        mock_provider.get_forecast.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_unavailable_cell_is_serialized_and_restored(
+        self, mock_redis: MagicMock, mock_provider: MagicMock
+    ) -> None:
+        week = {
+            "2026-10-12": {
+                6: SAMPLE_WEATHER,
+                8: UnavailableWeather(missing_field="cloud_cover_low"),
+            }
+        }
+        mock_provider.get_week_forecast = AsyncMock(return_value=week)
+        service = WeatherService(redis=mock_redis, provider=mock_provider)
+        await service.get_week_forecast(45.83, 6.86, "2026-10-12", (6, 8))
+        stored = mock_redis.setex.call_args.args[2]
+        mock_redis.get = AsyncMock(return_value=stored.encode())
+
+        restored = await service.get_week_forecast(45.83, 6.86, "2026-10-12", (6, 8))
+
+        assert restored["2026-10-12"][6] == SAMPLE_WEATHER
+        assert restored["2026-10-12"][8] == UnavailableWeather(missing_field="cloud_cover_low")

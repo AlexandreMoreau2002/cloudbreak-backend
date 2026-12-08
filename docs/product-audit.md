@@ -153,6 +153,13 @@ Supprimé — la présence ou l'absence de nuages bas détermine le verdict dire
 Collecter ~50 à 100 cas réels : photo du sommet + score prédit ce jour-là.
 Recalibrer les poids en fonction des cas vrais vs faux.
 
+**Banc de recette (11.5)** : `scripts/replay_score.py` rejoue les relevés enregistrés et compare V0,
+V1 et un repère simple ; les métriques (mers ratées, fausses alertes) se calculent sur les cas
+étiquetés de `scripts/replay/cases.json`. Aucun changement du score de production. Sur 14 jours au
+Moucherotte (70 heures) : V0 0 alerte, V1 6, repère 11. Les étiquettes restent à fournir : tant
+qu'elles manquent, le banc mesure des accords entre méthodes, pas une justesse. Détail :
+`docs/story-11-5-banc-recette.md`.
+
 ---
 
 ## Les données sommets disponibles

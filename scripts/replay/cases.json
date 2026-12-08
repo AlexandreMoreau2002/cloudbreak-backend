@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "moucherotte-2026-11-26-12h",
+      "summit": {
+        "name": "Moucherotte",
+        "slug": "moucherotte",
+        "lat": 45.147603,
+        "lng": 5.639453,
+        "altitude": 1901
+      },
+      "date": "2026-11-26",
+      "hour": 12,
+      "basin": "Grésivaudan / Grenoble",
+      "horizon_days": null,
+      "source": {
+        "type": "webcam",
+        "reference": ""
+      },
+      "label": null
+    },
+    {
+      "id": "moucherotte-2026-11-28-12h",
+      "summit": {
+        "name": "Moucherotte",
+        "slug": "moucherotte",
+        "lat": 45.147603,
+        "lng": 5.639453,
+        "altitude": 1901
+      },
+      "date": "2026-11-28",
+      "hour": 12,
+      "basin": "Grésivaudan / Grenoble",
+      "horizon_days": null,
+      "source": {
+        "type": "webcam",
+        "reference": ""
+      },
+      "label": null
+    },
+    {
+      "id": "moucherotte-2026-11-29-12h",
+      "summit": {
+        "name": "Moucherotte",
+        "slug": "moucherotte",
+        "lat": 45.147603,
+        "lng": 5.639453,
+        "altitude": 1901
+      },
+      "date": "2026-11-29",
+      "hour": 12,
+      "basin": "Grésivaudan / Grenoble",
+      "horizon_days": null,
+      "source": {
+        "type": "webcam",
+        "reference": ""
+      },
+      "label": null
+    },
+    {
+      "id": "moucherotte-2026-12-05-12h",
+      "summit": {
+        "name": "Moucherotte",
+        "slug": "moucherotte",
+        "lat": 45.147603,
+        "lng": 5.639453,
+        "altitude": 1901
+      },
+      "date": "2026-12-05",
+      "hour": 12,
+      "basin": "Grésivaudan / Grenoble",
+      "horizon_days": null,
+      "source": {
+        "type": "webcam",
+        "reference": ""
+      },
+      "label": null
+    },
+    {
+      "id": "moucherotte-2026-12-06-12h",
+      "summit": {
+        "name": "Moucherotte",
+        "slug": "moucherotte",
+        "lat": 45.147603,
+        "lng": 5.639453,
+        "altitude": 1901
+      },
+      "date": "2026-12-06",
+      "hour": 12,
+      "basin": "Grésivaudan / Grenoble",
+      "horizon_days": null,
+      "source": {
+        "type": "webcam",
+        "reference": ""
+      },
+      "label": null
+    },
+    {
+      "id": "revard-A-COMPLETER",
+      "summit": {
+        "name": "Mont Revard",
+        "slug": "mont-revard",
+        "lat": 45.681905,
+        "lng": 5.975156,
+        "altitude": 1538
+      },
+      "date": null,
+      "hour": null,
+      "basin": "Lac du Bourget / Chambéry",
+      "horizon_days": null,
+      "source": {
+        "type": "webcam",
+        "reference": ""
+      },
+      "label": null
+    },
+    {
+      "id": "chamechaude-A-COMPLETER",
+      "summit": {
+        "name": "Chamechaude",
+        "slug": "chamechaude",
+        "lat": 45.28768,
+        "lng": 5.788153,
+        "altitude": 2082
+      },
+      "date": null,
+      "hour": null,
+      "basin": "Grésivaudan / Grenoble",
+      "horizon_days": null,
+      "source": {
+        "type": "webcam",
+        "reference": ""
+      },
+      "label": null
+    },
+    {
+      "id": "reculet-A-COMPLETER",
+      "summit": {
+        "name": "Le Reculet",
+        "slug": "le-reculet",
+        "lat": 46.256984,
+        "lng": 5.92983,
+        "altitude": 1717
+      },
+      "date": null,
+      "hour": null,
+      "basin": "Pays de Gex / Léman",
+      "horizon_days": null,
+      "source": {
+        "type": "webcam",
+        "reference": ""
+      },
+      "label": null
+    },
+    {
+      "id": "col-tournerond-A-COMPLETER",
+      "summit": {
+        "name": "Col Tournerond",
+        "slug": "col-tournerond",
+        "lat": 44.711754,
+        "lng": 5.716774,
+        "altitude": 1641
+      },
+      "date": null,
+      "hour": null,
+      "basin": "Trièves / Vercors sud",
+      "horizon_days": null,
+      "source": {
+        "type": "webcam",
+        "reference": ""
+      },
+      "label": null
+    }
+  ]
+}

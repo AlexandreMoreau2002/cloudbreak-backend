@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from dataclasses import replace
 
 import pytest
 
@@ -443,3 +444,37 @@ def test_cli_models_json_et_formats_refusés(capsys: pytest.CaptureFixture[str])
     for command in ("models", "cases"):
         with pytest.raises(SystemExit):
             replay_score.main([command, "--format", "csv"])
+
+
+# ── Horizon et porte (story 12.0) ─────────────────────────────────────────────
+
+
+async def test_prevision_horizon_et_porte(tmp_path: Path) -> None:
+    document = json.loads(BEST.read_text())
+    document["issued"] = "2026-12-05"
+    document["request"] = {
+        **document["request"],
+        "start_date": "2026-12-05",
+        "end_date": "2026-12-06",
+    }
+    path = tmp_path / "capture_moucherotte_best_match_issued-2026-12-05.json"
+    path.write_text(json.dumps(document))
+    fixture = load_fixture(path)
+    assert fixture.issued == "2026-12-05"
+    rows = await replay_fixture(fixture, [12])
+    assert [row.horizon_days for row in rows] == [0, 1]
+    for row in rows:
+        if row.unavailable_field is None:
+            assert row.v1_gate is not None
+            assert (row.v1_gate == "OK") == (row.v1_verdict == "high")
+
+
+async def test_releve_historique_sans_horizon() -> None:
+    [row] = await replay_fixture(load_fixture(SINGLE_DAY), [12])
+    assert row.horizon_days is None and row.v1_gate is not None
+
+
+async def test_dedupe_garde_les_horizons_distincts() -> None:
+    [row] = await replay_fixture(load_fixture(SINGLE_DAY), [12])
+    rows = [row, replace(row, horizon_days=0), replace(row, horizon_days=1)]
+    assert len(dedupe_rows([*rows, replace(row, horizon_days=1)])) == 3

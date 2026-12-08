@@ -6,7 +6,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.services.quota import QuotaExceededException, QuotaService
+from app.services.quota import (
+    RELEASE_SCRIPT,
+    QuotaService,
+    QuotaExceededException,
+    CHECK_AND_INCREMENT_SCRIPT,
+)
 
 
 def _user_quota_key(user_id: str, date: str) -> str:
@@ -39,9 +44,10 @@ class TestQuotaService:
         await quota_service.check_and_increment("user-123", "2026-04-01", "peak-abc")
 
         args = mock_redis.eval.call_args.args
-        assert args[1:5] == (
-            1,
+        assert args[1:6] == (
+            2,
             "quota:user-123:2026-04-01",
+            "quota:user-123:2026-04-01:shared",
             "peak-abc",
             "1",
         )
@@ -80,7 +86,7 @@ class TestQuotaService:
             mock_datetime.UTC = UTC
             await quota_service.check_and_increment("user-123", "2026-04-01", "peak-abc")
 
-        assert mock_redis.eval.call_args.args[5] == "43200"
+        assert mock_redis.eval.call_args.args[6] == "43200"
 
     @pytest.mark.asyncio
     async def test_quota_ttl_is_at_least_one_second_before_midnight(
@@ -105,9 +111,9 @@ class TestQuotaService:
         redis = AsyncMock()
 
         async def atomic_eval(
-            script: str, numkeys: int, key: str, peak_id: str, limit: str, ttl: str
+            script: str, numkeys: int, key: str, shared: str, peak_id: str, limit: str, ttl: str
         ) -> int:
-            assert numkeys == 1
+            assert numkeys == 2 and shared == f"{key}:shared"
             assert "SCARD" in script
             assert "SADD" in script
             assert "EXPIRE" in script
@@ -127,7 +133,7 @@ class TestQuotaService:
             return_exceptions=True,
         )
 
-        assert sum(result is None for result in results) == 1
+        assert sum(result is True for result in results) == 1
         assert sum(isinstance(result, QuotaExceededException) for result in results) == 1
 
     @pytest.mark.asyncio
@@ -181,7 +187,7 @@ class TestQuotaService:
             mock_datetime.UTC = UTC
             await quota_service.check_and_increment_installation("a" * 64, "2026-09-28", "peak-1")
 
-        assert mock_redis.eval.call_args.args[5] == "43200"
+        assert mock_redis.eval.call_args.args[6] == "43200"
 
     @pytest.mark.asyncio
     async def test_installation_same_peak_is_allowed(self, mock_redis: AsyncMock) -> None:
@@ -228,6 +234,134 @@ class TestQuotaService:
             f"quota:installation:{'a' * 64}:2026-09-28",
             f"quota:installation:{'b' * 64}:2026-09-28",
         ]
+
+
+class TestUnlockAndRelease:
+    """Le service dit si la requête a ouvert le sommet, et sait le rendre."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("script_result", "expected"), [(1, True), (0, False)])
+    async def test_check_and_increment_reports_a_new_unlock(
+        self,
+        mock_redis: AsyncMock,
+        quota_service: QuotaService,
+        script_result: int,
+        expected: bool,
+    ) -> None:
+        """True seulement quand cette requête vient d'ajouter le sommet au SET."""
+        mock_redis.eval.return_value = script_result
+
+        unlocked = await quota_service.check_and_increment("user-123", "2026-04-01", "peak-1")
+
+        assert unlocked is expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("script_result", "expected"), [(1, True), (0, False)])
+    async def test_installation_check_reports_a_new_unlock(
+        self,
+        mock_redis: AsyncMock,
+        quota_service: QuotaService,
+        script_result: int,
+        expected: bool,
+    ) -> None:
+        """Même contrat pour le quota attaché à l'installation."""
+        mock_redis.eval.return_value = script_result
+
+        unlocked = await quota_service.check_and_increment_installation(
+            "a" * 64, "2026-09-28", "peak-1"
+        )
+
+        assert unlocked is expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("script_result", "expected"), [(1, True), (0, False)])
+    async def test_release_runs_the_guarded_script_on_the_user_set(
+        self,
+        mock_redis: AsyncMock,
+        quota_service: QuotaService,
+        script_result: int,
+        expected: bool,
+    ) -> None:
+        """Rendre un sommet passe par le script gardé, sur le SET utilisateur et son `:shared`."""
+        mock_redis.eval.return_value = script_result
+        key = _user_quota_key("user-123", "2026-04-01")
+
+        released = await quota_service.release("user-123", "2026-04-01", "peak-1")
+
+        assert released is expected
+        mock_redis.eval.assert_awaited_once_with(RELEASE_SCRIPT, 2, key, f"{key}:shared", "peak-1")
+        mock_redis.srem.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_release_installation_runs_the_guarded_script_on_the_installation_set(
+        self, mock_redis: AsyncMock, quota_service: QuotaService
+    ) -> None:
+        """Même garde-fou pour le SET de l'installation."""
+        mock_redis.eval.return_value = 1
+        key = f"quota:installation:{'a' * 64}:2026-09-28"
+
+        assert await quota_service.release_installation("a" * 64, "2026-09-28", "peak-1")
+
+        mock_redis.eval.assert_awaited_once_with(RELEASE_SCRIPT, 2, key, f"{key}:shared", "peak-1")
+
+
+class _LuaQuotaRedis:
+    """Double Redis qui applique les deux scripts du quota sur des SET en mémoire."""
+
+    def __init__(self) -> None:
+        self.sets: dict[str, set[str]] = {}
+        self.eval = AsyncMock(side_effect=self._eval)
+
+    async def _eval(self, script: str, numkeys: int, *keys_and_args: str) -> int:
+        key, shared = keys_and_args[:numkeys]
+        args = keys_and_args[numkeys:]
+        unlocked = self.sets.setdefault(key, set())
+        if script == RELEASE_SCRIPT:
+            if args[0] in self.sets.get(shared, set()) or args[0] not in unlocked:
+                return 0
+            unlocked.remove(args[0])
+            return 1
+        assert script == CHECK_AND_INCREMENT_SCRIPT
+        peak_id, limit, _ttl = args
+        if peak_id in unlocked:
+            self.sets.setdefault(shared, set()).add(peak_id)
+            return 0
+        if len(unlocked) >= int(limit):
+            return -1
+        unlocked.add(peak_id)
+        return 1
+
+
+class TestReleaseRace:
+    """Audit 2026-12-08 : un échec volontaire ne doit pas vider le SET d'une requête servie."""
+
+    @pytest.mark.asyncio
+    async def test_failed_request_cannot_release_a_peak_another_request_used(self) -> None:
+        redis = _LuaQuotaRedis()
+        service = QuotaService(redis)  # type: ignore[arg-type]
+        day = "2026-12-08"
+
+        assert await service.check_and_increment("user-1", day, "X") is True  # req. 1 (échoue)
+        assert await service.check_and_increment("user-1", day, "X") is False  # req. 2 (servie)
+        assert await service.release("user-1", day, "X") is False  # req. 1 rend : refusé
+
+        with pytest.raises(QuotaExceededException):
+            await service.check_and_increment("user-1", day, "Y")
+
+    @pytest.mark.asyncio
+    async def test_lone_failed_request_still_gets_its_peak_back(self) -> None:
+        redis = _LuaQuotaRedis()
+        service = QuotaService(redis)  # type: ignore[arg-type]
+        day = "2026-12-08"
+
+        assert await service.check_and_increment("user-1", day, "X") is True
+        assert await service.release("user-1", day, "X") is True
+        assert await service.check_and_increment("user-1", day, "Y") is True
+
+    @pytest.mark.asyncio
+    async def test_release_after_the_peak_is_gone_is_a_no_op(self) -> None:
+        service = QuotaService(_LuaQuotaRedis())  # type: ignore[arg-type]
+        assert await service.release("user-1", "2026-12-08", "X") is False
 
 
 def _scan_iter(keys: list[str]):  # type: ignore[no-untyped-def]

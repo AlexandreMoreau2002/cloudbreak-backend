@@ -82,16 +82,28 @@ class _StatefulRedis:
         self._quota_sets: dict[str, set[str]] = {}
         self.eval = AsyncMock(side_effect=self._eval)
 
-    async def _eval(self, script: str, key_count: int, key: str, *args: str) -> int:
-        del script, key_count
+    async def _eval(self, script: str, key_count: int, *keys_and_args: str) -> int:
+        keys, args = keys_and_args[:key_count], keys_and_args[key_count:]
+        key = keys[0]
         if key.startswith("rate_limit:anonymous_score:"):
             count = self._rate_counts.get(key, 0) + 1
             self._rate_counts[key] = count
             return count
 
+        if "SREM" in script:  # RELEASE_SCRIPT
+            peak_id = args[0]
+            if peak_id in self._quota_sets.get(keys[1], set()):
+                return 0
+            unlocked = self._quota_sets.get(key, set())
+            if peak_id not in unlocked:
+                return 0
+            unlocked.remove(peak_id)
+            return 1
+
         peak_id, limit, _ttl = args
         unlocked = self._quota_sets.setdefault(key, set())
         if peak_id in unlocked:
+            self._quota_sets.setdefault(keys[1], set()).add(peak_id)
             return 0
         if len(unlocked) >= int(limit):
             return -1

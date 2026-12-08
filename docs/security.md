@@ -1023,3 +1023,47 @@ cycle peut redonner la main à Apple, ce qui est voulu.
 - **[auth/quota]** JWT (`get_current_user`) et `check_quota` inchangés sur /score ; /score/week garde rate-limit puis `check_quota`. `user_id` vient du JWT.
 - **[migration]** `f3a4b5c6d7e8` : `ALTER COLUMN DROP NOT NULL`, métadonnées seules sous PostgreSQL, sans réécriture. Les anciennes lignes `cloud_base=5000` (sentinelle) restent ambiguës ; le downgrade remplace les NULL par 0.0 (lossy, retour d'urgence).
 - **[cache]** Anciennes clés v1 non migrées : expirent seules sous 30 min (TTL), pas de croissance durable.
+
+## 2026-12-08 — Remboursement du quota quand le score échoue
+
+Un compte gratuit perdait son check du jour sur un `503 WEATHER_UNAVAILABLE` (ou un sommet
+introuvable sur `/score`) : `check_quota` ajoute le sommet au SET `quota:*` avant l'appel météo.
+`QuotaService.check_and_increment(_installation)` dit désormais si **cette** requête a ouvert le
+sommet (script Lua = 1), `check_quota` le garde dans `user["quota_unlock"]`, et `refund_quota`
+fait un `SREM` sur le chemin 503 de `/score` et `/score/week` et sur le 404 de `/score`. Un invité
+refusé par le quota de son compte rend aussi le sommet que son installation venait d'ouvrir.
+
+- **Pas de contournement** : le remboursement n'a lieu que sur une réponse sans score ; aucune
+  donnée météo n'est servie gratuitement.
+- **Périmètre** : seuls les SET remplis par la requête sont touchés ; un sommet ouvert plus tôt dans
+  la journée reste ouvert. Premium : aucun `quota_unlock`, rien à rendre.
+- **Best-effort** : une panne Redis pendant le remboursement est loggée (`quota_refund_failed`) et
+  ne remplace jamais l'erreur d'origine.
+
+### Audit du 2026-12-08 (agent sécurité) : course corrigée — ÉLEVÉ → CORRIGÉ
+
+La première version faisait un `SREM` sans condition. Une course permettait de contourner le quota
+**sans panne météo** : la requête 1 ouvre X avec une date que le provider refuse (503) ; pendant
+ce temps la requête 2 sur X est servie (200, sommet déjà présent) ; le `SREM` de la requête 1 vide
+le SET ; on recommence avec Y, Z… soit des scores illimités pour un compte gratuit.
+
+Correctif (`app/services/quota.py`) :
+
+- le script de vérification ajoute le sommet au SET `{clé}:shared` dès qu'une requête trouve le
+  sommet déjà ouvert (même TTL que le SET du quota) ;
+- le remboursement passe par `RELEASE_SCRIPT` (Lua, atomique) : il ne retire le sommet que s'il
+  n'est pas dans `{clé}:shared`. Une fois une autre requête appuyée sur le sommet, il n'est plus
+  jamais rendu, quel que soit l'ordre d'arrivée ;
+- log `quota_refund_skipped` quand le script refuse ;
+- `delete_user_keys` (motif `quota:{user}:*`) efface aussi les clés `:shared`.
+
+Tests : `tests/test_quota.py::TestReleaseRace` (scénario d'attaque rejoué sur un double Redis qui
+applique les deux scripts), tests des appels `eval` dans `test_dependencies.py` et
+`test_api_score.py`.
+
+Constats ouverts de l'audit (moyens, antérieurs à cette PR, non traités ici) :
+
+- `/score` et `/score/week` acceptent n'importe quelle date : pas de fenêtre côté API, donc un
+  appel Open-Meteo inutile et un 503 provoquable à volonté. À borner (même fenêtre que l'app).
+- Une semaine entièrement indisponible (`/score/week` en 200 avec 7 jours `unavailable`) consomme
+  le check : ce n'est pas un 503, donc aucun remboursement.

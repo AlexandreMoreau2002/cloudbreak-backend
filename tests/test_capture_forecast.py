@@ -6,6 +6,8 @@ from pathlib import Path
 from datetime import date
 from unittest.mock import MagicMock
 
+import httpx
+
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -52,3 +54,16 @@ def test_sommet_inconnu(tmp_path: Path) -> None:
     args = ["--peak", "nulle-part", "--output-dir", str(tmp_path)]
     assert capture_forecast.main(args, get=get, sleep=MagicMock(), today=TODAY) == 1
     assert get.call_count == 0
+
+
+def test_un_sommet_en_echec_n_arrete_pas_les_autres(tmp_path: Path) -> None:
+    get = MagicMock(side_effect=[httpx.ConnectError("coupure"), response()])
+    sleep = MagicMock()
+    args = ["--peak", "moucherotte", "la-dole", "--output-dir", str(tmp_path)]
+    assert capture_forecast.main(args, get=get, sleep=sleep, today=TODAY) == 1
+    assert get.call_count == 2
+    sleep.assert_called_once_with(70)
+    assert not capture_forecast.forecast_path(
+        tmp_path, "moucherotte", "best_match", "2026-12-08"
+    ).exists()
+    assert capture_forecast.forecast_path(tmp_path, "la-dole", "best_match", "2026-12-08").exists()

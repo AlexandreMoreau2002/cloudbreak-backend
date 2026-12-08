@@ -3,7 +3,9 @@ Capture prospective du banc (story 12.0) : la prévision Open-Meteo du jour, de 
 
 Une prévision ne se rejoue pas après coup (l'API « historical forecast » ne garde que le début
 de chaque run) : il faut l'enregistrer le jour même, d'où l'absence d'option de date. Un appel
-par sommet, 70 s entre deux appels ; un sommet déjà capturé ce jour-là est sauté.
+par sommet, 70 s entre deux appels ; un sommet déjà capturé ce jour-là est sauté. Un sommet en
+échec n'arrête pas les autres (sa prévision du jour serait perdue pour eux aussi) : l'erreur est
+journalisée et le code de sortie vaut 1 ; une relance le jour même reprend les manquants.
 
     cd backend && source .venv/bin/activate
     PYTHONPATH=.:scripts python scripts/capture_forecast.py --peak moucherotte \
@@ -46,7 +48,7 @@ def main(
     sleep: Callable[[float], None] | None = None,
     today: date | None = None,
 ) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--peak", required=True, nargs="+", help="slug(s) de peaks_data.json")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="best_match, meteofrance_seamless")
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
@@ -65,7 +67,7 @@ def main(
     end = issued + timedelta(days=HORIZON_DAYS)
     http_get = get or httpx.get
     pause = sleep or time.sleep
-    calls = 0
+    calls = failures = 0
     for peak in selected:
         path = forecast_path(args.output_dir, peak["slug"], args.model, issued.isoformat())
         if path.exists():
@@ -73,14 +75,19 @@ def main(
             continue
         if calls:
             pause(PAUSE_SECONDS)
-        document = fetch_document(
-            peak, issued.isoformat(), end.isoformat(), args.model, http_get, url=FORECAST_URL
-        )
         calls += 1
+        try:
+            document = fetch_document(
+                peak, issued.isoformat(), end.isoformat(), args.model, http_get, url=FORECAST_URL
+            )
+        except (httpx.HTTPError, ValueError) as error:
+            failures += 1
+            logger.error("forecast_failed", extra={"peak": peak["slug"], "error": str(error)})
+            continue
         document["issued"] = issued.isoformat()
         write_document(path, document)
         sys.stdout.write(f"prévision du {issued.isoformat()} écrite dans {path}\n")
-    return 0
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

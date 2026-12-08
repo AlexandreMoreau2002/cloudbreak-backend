@@ -478,3 +478,76 @@ async def test_dedupe_garde_les_horizons_distincts() -> None:
     [row] = await replay_fixture(load_fixture(SINGLE_DAY), [12])
     rows = [row, replace(row, horizon_days=0), replace(row, horizon_days=1)]
     assert len(dedupe_rows([*rows, replace(row, horizon_days=1)])) == 3
+
+
+# ── Vérité terrain (story 12.0) ───────────────────────────────────────────────
+
+TRUTH_METAR = (
+    "station,valid,lon,lat,elevation,metar,relh,"
+    "skyc1,skyl1,skyc2,skyl2,skyc3,skyl3,skyc4,skyl4\n"
+    "LFLS,2026-12-05 10:40,5.3,45.3,386.00,LFLS AUTO BKN020,100.00,BKN,2000.00,M,M,M,M,M,M\n"
+    "LFLS,2026-12-06 10:40,5.3,45.3,386.00,LFLS AUTO CAVOK,60.00,M,M,M,M,M,M,M,M\n"
+)
+
+
+def truth_setup(tmp_path: Path) -> list[str]:
+    """Un bassin (Moucherotte), deux jours d'observations et une étiquette webcam."""
+    import gzip
+
+    config = tmp_path / "basins.json"
+    station = {"source": "meteofrance", "id": "38567002", "name": "X", "department": "38"}
+    basin = {"id": "grenoble", "name": "G", "peak": "moucherotte", "metar": "LFLS"}
+    config.write_text(json.dumps({"version": 1, "basins": [{**basin, "station": station}]}))
+    truth_dir = tmp_path / "truth"
+    (truth_dir / "metar").mkdir(parents=True)
+    (truth_dir / "metar" / "LFLS_2026-12.csv").write_text(TRUTH_METAR)
+    (truth_dir / "meteofrance").mkdir()
+    with gzip.open(truth_dir / "meteofrance" / "H_38_latest-2025-2026.csv.gz", "wt") as out:
+        out.write("NUM_POSTE;NOM_USUEL;LAT;LON;ALTI;AAAAMMJJHH;T;TD;U\n")
+        out.write("38567002;X;45;5;1730;2026120511;1;-9;50\n")
+        out.write("38567002;X;45;5;1730;2026120611;1;-9;40\n")
+    webcam = tmp_path / "cas.csv"
+    webcam.write_text(
+        "bassin,sommet,date,heure,etiquette,source,reference,auteur,revu_alex,note\n"
+        "grenoble,moucherotte,2026-12-06,12,clear,webcam,https://x,claude,,\n"
+    )
+    return [
+        "--basins",
+        str(config),
+        "--truth-dir",
+        str(truth_dir),
+        "--webcam",
+        str(webcam),
+    ]
+
+
+def test_cli_truth(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    common = truth_setup(tmp_path)
+    args = ["truth", *common, "--fixtures", str(BEST), "--hours", "12"]
+    args += ["--start", "2026-12-05", "--end", "2026-12-06"]
+    assert replay_score.main(args) == 0
+    out = capsys.readouterr().out
+    assert "Vérité terrain : 2 créneaux — mer sûre 1, pas de mer sûre 1" in out
+    assert "Par horizon" in out
+    assert replay_score.main([*args, "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["slots"]["webcam"] == 1
+
+
+def test_cli_truth_jeu_de_test_verrouille(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="--final"):
+        replay_score.main(["truth", *truth_setup(tmp_path), "--datasets", "test"])
+
+
+def test_cli_truth_jeu_de_test_trace(tmp_path: Path) -> None:
+    usage = tmp_path / "usage.csv"
+    args = ["truth", *truth_setup(tmp_path), "--datasets", "test", "--final"]
+    args += ["--version", "v1-essai", "--usage-log", str(usage), "--fixtures", str(BEST)]
+    assert replay_score.main(args) == 0
+    lines = usage.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and ",v1-essai,truth test," in lines[1]
+
+
+def test_cli_truth_check(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert replay_score.main(["truth-check", *truth_setup(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "Calibrage" in out and "1 étiquettes" in out

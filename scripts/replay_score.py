@@ -16,6 +16,14 @@ vallée et sommet dégagé » (voir scripts/replay/reference.py). Aucun appel r�
 
     # 3. best_match contre un autre modèle (décision D6), variantes stricte et tolérante
     python scripts/replay_score.py models --fixtures tests/fixtures/replay
+    # 4. vérité terrain (story 12.0) : V0, V1 et repère contre METAR, stations et webcams,
+    #    par horizon (historique, J+0, J+1, J+2), par bassin et par jeu ; mers ratées et porte
+    python scripts/replay_score.py truth [--datasets reglage validation direct] [--hours 9 12 15]
+        [--start AAAA-MM-JJ] [--end AAAA-MM-JJ] [--format table|json]
+    python scripts/replay_score.py truth --datasets test --final --version v1-2026-12
+
+    # 5. calibrage de la vérité automatique contre les étiquettes webcam
+    python scripts/replay_score.py truth-check
 
 Relevés : `tests/fixtures/open_meteo_*.json` (Moucherotte) et `tests/fixtures/replay/capture_*.json`
 (produits par scripts/capture_open_meteo.py, un appel réseau par relevé).
@@ -26,12 +34,41 @@ import json
 import asyncio
 import logging
 import argparse
+from typing import Any
 from pathlib import Path
-from dataclasses import asdict
+from datetime import datetime
+from dataclasses import asdict, replace
 
-from replay.cases import load_cases
+from replay.cases import LABELS, load_cases
+from replay.truth_sources import load_webcam_labels
+from replay.truth_metrics import join, truth_report
 from replay.models import comparison_table, compare_pair, pair_fixtures
 from replay.metrics import DEFAULT_ALERT_MIN, VERDICT_RANK, resolve_cases
+from replay.basins import DEFAULT_BASINS, TRUTH_DIR, load_basin_observations, load_basins
+from replay.datasets import (
+    DATASETS,
+    TEST,
+    TUNING,
+    LockedTestSetError,
+    dataset_of,
+    days_of,
+    guard_test_set,
+    record_test_usage,
+)
+from replay.truth import (
+    DOUBT,
+    NO_SEA,
+    PARIS,
+    SEA,
+    Calibration,
+    CalibrationInput,
+    build_slots,
+    calibrate,
+    confusion,
+    evaluate,
+    observe,
+    station_index,
+)
 from replay.engine import (
     DEFAULT_HOURS,
     DEFAULT_MODEL,
@@ -40,7 +77,9 @@ from replay.engine import (
     ReplayRow,
     dedupe_rows,
     expand_fixture_paths,
+    find_peak,
     load_fixture,
+    load_peaks,
     missing_pressure_levels,
     replay_fixture,
 )
@@ -50,10 +89,17 @@ from replay.report import (
     rows_csv,
     rows_json,
     rows_table,
+    text_table,
 )
 
 DEFAULT_FIXTURE_DIRS = [ROOT / "tests" / "fixtures", ROOT / "tests" / "fixtures" / "replay"]
 DEFAULT_CASES = ROOT / "scripts" / "replay" / "cases.json"
+DEFAULT_BENCH = ROOT / "data" / "bench"
+DEFAULT_TRUTH_FIXTURES = [DEFAULT_BENCH / "captures", DEFAULT_BENCH / "forecast"]
+SUIVI = ROOT.parent / "docs" / "fiabilite-meteo" / "suivi"
+DEFAULT_WEBCAM = SUIVI / "cas.csv"
+DEFAULT_USAGE_LOG = SUIVI / "usage-jeu-test.csv"
+TRUTH_HOURS = [9, 12, 15]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -70,6 +116,25 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--model", default=DEFAULT_MODEL, help="modèle des relevés, ou all")
         if name == "cases":
             command.add_argument("--cases", type=Path, default=DEFAULT_CASES)
+    for name in ("truth", "truth-check"):
+        command = sub.add_parser(name)
+        command.add_argument("--basins", type=Path, default=DEFAULT_BASINS)
+        command.add_argument("--truth-dir", type=Path, default=TRUTH_DIR)
+        command.add_argument("--webcam", type=Path, default=DEFAULT_WEBCAM)
+        command.add_argument("--format", choices=["table", "json"], default="table")
+        command.add_argument("--output", type=Path, help="fichier de sortie (défaut : écran)")
+        if name == "truth-check":
+            continue
+        command.add_argument("--datasets", nargs="+", choices=list(DATASETS), default=[TUNING])
+        command.add_argument("--start", help="premier jour (AAAA-MM-JJ)")
+        command.add_argument("--end", help="dernier jour (AAAA-MM-JJ)")
+        command.add_argument("--hours", nargs="+", type=int, default=TRUTH_HOURS)
+        command.add_argument("--final", action="store_true", help="ouvre le jeu de test")
+        command.add_argument("--version", help="version jugée (obligatoire avec le jeu de test)")
+        command.add_argument("--usage-log", type=Path, default=DEFAULT_USAGE_LOG)
+        command.add_argument("--fixtures", nargs="+", type=Path, default=DEFAULT_TRUTH_FIXTURES)
+        command.add_argument("--model", default=DEFAULT_MODEL)
+        command.add_argument("--alert-min", choices=list(VERDICT_RANK), default=DEFAULT_ALERT_MIN)
     return parser
 
 
@@ -101,6 +166,10 @@ def emit(text: str, output: Path | None) -> None:
 
 
 async def run(args: argparse.Namespace) -> str:
+    if args.command == "truth":
+        return await run_truth(args)
+    if args.command == "truth-check":
+        return run_truth_check(args)
     if args.command == "models":
         return await run_models(args)
     fixtures = load_fixtures(args.fixtures, args.model)
@@ -150,6 +219,129 @@ async def run_models(args: argparse.Namespace) -> str:
     if args.format == "json":
         return json.dumps(structured, indent=1, ensure_ascii=False)
     return "\n\n".join(blocks)
+
+
+def _today() -> str:
+    return datetime.now(PARIS).date().isoformat()
+
+
+def _summit(peaks: list[dict[str, Any]], slug: str) -> dict[str, Any]:
+    peak = find_peak(peaks, slug=slug)
+    if peak is None:
+        raise SystemExit(f"sommet inconnu dans les bassins : {slug}")
+    return peak
+
+
+async def run_truth(args: argparse.Namespace) -> str:
+    """V0, V1 et repère contre la vérité terrain, sur les jours des jeux demandés."""
+    try:
+        guard_test_set(args.datasets, args.final, args.version)
+    except LockedTestSetError as error:
+        raise SystemExit(str(error)) from error
+    today = _today()
+    days = days_of(args.datasets, today, args.start, args.end)
+    if not days:
+        raise SystemExit("aucun jour à évaluer (voir --datasets, --start et --end)")
+    thresholds, basins = load_basins(args.basins)
+    webcam = load_webcam_labels(args.webcam)
+    peaks = load_peaks()
+    slots = []
+    coords: dict[str, tuple[float, float]] = {}
+    for basin in basins:
+        peak = _summit(peaks, basin.peak)
+        coords[basin.id] = (float(peak["lat"]), float(peak["lng"]))
+        reports, hours = load_basin_observations(basin, args.truth_dir)
+        slots += build_slots(
+            basin.id, int(peak["altitude"]), days, args.hours, reports, hours, thresholds, webcam
+        )
+    wanted = set(days)
+    fixtures = [
+        replace(fixture, dates=[day for day in fixture.dates if day in wanted])
+        for fixture in load_fixtures(args.fixtures, args.model)
+    ]
+    rows = await replay_all([fixture for fixture in fixtures if fixture.dates], args.hours)
+    text, structured = truth_report(join(slots, rows, coords), args.alert_min)
+    if TEST in args.datasets:
+        summary = " ; ".join(
+            f"{horizon} {data['v1']['detected']}/{data['v1']['sea']} détectées, "
+            f"{data['v1']['correct_alerts']}/{data['v1']['alerts']} annonces justes"
+            for horizon, data in structured["by_horizon"].items()
+        )
+        record_test_usage(args.usage_log, args.version, "truth test", summary, today)
+    if args.format == "json":
+        return json.dumps(structured, indent=1, ensure_ascii=False)
+    return text
+
+
+def _describe(result: Calibration) -> str:
+    thresholds = result.thresholds
+    verdict = "accepté" if result.accepted else "refusé"
+    return (
+        f"sec <= {thresholds.dry_rh:.0f} %, nuage >= {thresholds.cloud_rh:.0f} % : accord "
+        f"{result.agree}/{result.judged}, couverture {result.judged}/{result.total} -> {verdict}"
+    )
+
+
+def _calibration_dict(result: Calibration) -> dict[str, Any]:
+    return {
+        **asdict(result),
+        "agreement": result.agreement,
+        "coverage": result.coverage,
+        "accepted": result.accepted,
+    }
+
+
+def run_truth_check(args: argparse.Namespace) -> str:
+    """Accord de la règle automatique avec les étiquettes webcam (jeu de test exclu)."""
+    thresholds, basins = load_basins(args.basins)
+    labels = {
+        key: label
+        for key, label in load_webcam_labels(args.webcam).items()
+        if dataset_of(key[1]) != TEST  # le jeu de test ne sert jamais au réglage
+    }
+    peaks = load_peaks()
+    inputs = []
+    for basin in basins:
+        own = sorted(
+            (day, hour, label)
+            for (basin_id, day, hour), label in labels.items()
+            if basin_id == basin.id
+        )
+        if not own:
+            continue
+        altitude = int(_summit(peaks, basin.peak)["altitude"])
+        reports, hours = load_basin_observations(basin, args.truth_dir)
+        stations = station_index(hours)
+        for day, hour, label in own:
+            report, station = observe(reports, stations, day, hour, thresholds.max_age_min)
+            inputs.append(CalibrationInput(report, station, altitude, label))
+    if not inputs:
+        raise SystemExit("aucune étiquette webcam exploitable (voir --webcam)")
+    matrix = confusion(inputs, thresholds)
+    current = evaluate(inputs, thresholds)
+    best = calibrate(inputs, thresholds)
+    body = [[label, *(matrix[(label, auto)] for auto in (SEA, NO_SEA, DOUBT))] for label in LABELS]
+    if args.format == "json":
+        structured = {
+            "labels": len(inputs),
+            "confusion": [
+                {"webcam": webcam, "auto": auto, "count": count}
+                for (webcam, auto), count in sorted(matrix.items())
+            ],
+            "current": _calibration_dict(current),
+            "best": _calibration_dict(best),
+        }
+        return json.dumps(structured, indent=1, ensure_ascii=False)
+    return "\n\n".join(
+        [
+            f"Calibrage de la vérité automatique : {len(inputs)} étiquettes webcam",
+            "Lignes : webcam ; colonnes : règle automatique\n"
+            + text_table(["webcam", SEA, NO_SEA, DOUBT], body),
+            f"Seuils actuels : {_describe(current)}",
+            f"Meilleurs seuils : {_describe(best)}",
+            "Règle d'acceptation : accord >= 90 % et couverture >= 50 % (spec Epic 12, §3).",
+        ]
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

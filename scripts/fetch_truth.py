@@ -1,0 +1,181 @@
+"""
+Télécharge les observations de vérité du banc (story 12.0) dans data/bench/truth/ (non versionné).
+
+    cd backend && source .venv/bin/activate
+    PYTHONPATH=.:scripts python scripts/fetch_truth.py --start 2026-10-01 --end 2026-12-07 \
+        [--basins scripts/replay/basins.json] [--truth-dir data/bench/truth] [--refresh]
+
+Trois sources publiques, sans clé :
+- METAR des aéroports : Iowa Environmental Mesonet, un fichier par aéroport et par mois ;
+- stations Météo-France : fichier horaire du département (toutes ses stations, 2025-2026) ;
+- stations MeteoSwiss : SwissMetNet horaire, années passées (historical) et en cours (recent).
+
+Un fichier déjà présent n'est pas retéléchargé, sauf s'il est encore « vivant » (période qui
+touche hier ou aujourd'hui) ou avec --refresh. Pause de 5 s entre deux téléchargements.
+"""
+
+import sys
+import time
+import logging
+import argparse
+from typing import Any
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from collections.abc import Callable, Sequence
+
+import httpx
+from replay.basins import DEFAULT_BASINS, METEOFRANCE, TRUTH_DIR, Basin, load_basins
+
+logger = logging.getLogger(__name__)
+
+IEM_URL = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
+METEOFRANCE_URL = (
+    "https://meteofrance.s3.sbg.io.cloud.ovh.net/data/synchro_ftp/BASE/HOR/"
+    "H_{department}_{period}.csv.gz"
+)
+METEOFRANCE_PERIOD = "latest-2025-2026"
+METEOSWISS_URL = (
+    "https://data.geo.admin.ch/ch.meteoschweiz.ogd-smn/{abbr}/ogd-smn_{abbr}_h_{period}.csv"
+)
+METEOSWISS_HISTORICAL = "historical_2020-2029"
+METEOSWISS_RECENT = "recent"
+PAUSE_SECONDS = 5
+PARIS = ZoneInfo("Europe/Paris")
+METAR_DATA = ["metar", "tmpf", "dwpf", "relh"]
+METAR_DATA += [f"sky{kind}{index}" for index in range(1, 5) for kind in ("c", "l")]
+
+
+@dataclass(frozen=True)
+class Download:
+    url: str
+    path: Path
+    living: bool  # période pas encore close : retéléchargé à chaque passage
+    params: tuple[tuple[str, str], ...] = ()
+
+
+def _next_month(day: date) -> date:
+    return (day.replace(day=1) + timedelta(days=32)).replace(day=1)
+
+
+def _recent(end: date, today: date) -> bool:
+    return end >= today - timedelta(days=1)
+
+
+def metar_downloads(
+    icao: str, start: date, end: date, today: date, truth_dir: Path
+) -> list[Download]:
+    """Un fichier par mois touché par [start, end] (fin bornée à aujourd'hui)."""
+    downloads = []
+    month = start.replace(day=1)
+    while month <= min(end, today):
+        following = _next_month(month)
+        params = (
+            ("station", icao),
+            *(("data", name) for name in METAR_DATA),
+            ("sts", f"{month.isoformat()}T00:00Z"),
+            ("ets", f"{following.isoformat()}T00:00Z"),
+            ("tz", "Etc/UTC"),
+            ("format", "onlycomma"),
+            ("latlon", "yes"),
+            ("elev", "yes"),
+            ("missing", "M"),
+            ("report_type", "3"),
+            ("report_type", "4"),
+        )
+        path = truth_dir / "metar" / f"{icao}_{month:%Y-%m}.csv"
+        downloads.append(Download(IEM_URL, path, following >= today, params))
+        month = following
+    return downloads
+
+
+def station_downloads(
+    basin: Basin, start: date, end: date, today: date, truth_dir: Path
+) -> list[Download]:
+    station = basin.station
+    if station.source == METEOFRANCE:
+        name = f"H_{station.department}_{METEOFRANCE_PERIOD}.csv.gz"
+        url = METEOFRANCE_URL.format(department=station.department, period=METEOFRANCE_PERIOD)
+        return [Download(url, truth_dir / "meteofrance" / name, _recent(end, today))]
+    periods = []
+    if start.year < today.year:
+        periods.append((METEOSWISS_HISTORICAL, False))
+    if end.year >= today.year:
+        periods.append((METEOSWISS_RECENT, _recent(end, today)))
+    return [
+        Download(
+            METEOSWISS_URL.format(abbr=station.id, period=period),
+            truth_dir / "meteoswiss" / f"ogd-smn_{station.id}_h_{period}.csv",
+            living,
+        )
+        for period, living in periods
+    ]
+
+
+def plan_downloads(
+    basins: Sequence[Basin], start: date, end: date, today: date, truth_dir: Path
+) -> list[Download]:
+    """Tous les fichiers des bassins, sans doublon (deux bassins peuvent partager un fichier)."""
+    unique: dict[Path, Download] = {}
+    for basin in basins:
+        for download in [
+            *metar_downloads(basin.metar, start, end, today, truth_dir),
+            *station_downloads(basin, start, end, today, truth_dir),
+        ]:
+            unique.setdefault(download.path, download)
+    return list(unique.values())
+
+
+def fetch(
+    downloads: Sequence[Download],
+    refresh: bool,
+    get: Callable[..., Any],
+    sleep: Callable[[float], None],
+) -> tuple[int, int]:
+    """(téléchargés, ignorés) ; écriture atomique via un fichier `.part`."""
+    fetched = skipped = 0
+    for download in downloads:
+        if download.path.exists() and not (refresh or download.living):
+            skipped += 1
+            continue
+        if fetched:
+            sleep(PAUSE_SECONDS)
+        params = list(download.params) or None
+        response = get(download.url, params=params, timeout=120.0, follow_redirects=True)
+        response.raise_for_status()
+        download.path.parent.mkdir(parents=True, exist_ok=True)
+        partial = download.path.with_name(download.path.name + ".part")
+        partial.write_bytes(response.content)
+        partial.replace(download.path)
+        fetched += 1
+    return fetched, skipped
+
+
+def main(
+    argv: list[str] | None = None,
+    get: Callable[..., Any] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    today: date | None = None,
+) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser.add_argument("--start", required=True, help="premier jour (AAAA-MM-JJ)")
+    parser.add_argument("--end", required=True, help="dernier jour (AAAA-MM-JJ)")
+    parser.add_argument("--basins", type=Path, default=DEFAULT_BASINS)
+    parser.add_argument("--truth-dir", type=Path, default=TRUTH_DIR)
+    parser.add_argument("--refresh", action="store_true", help="tout retélécharger")
+    args = parser.parse_args(argv)
+    start, end = date.fromisoformat(args.start), date.fromisoformat(args.end)
+    if end < start:
+        parser.error("la date de fin précède la date de début")
+    current = today or datetime.now(PARIS).date()
+    _, basins = load_basins(args.basins)
+    downloads = plan_downloads(basins, start, end, current, args.truth_dir)
+    fetched, skipped = fetch(downloads, args.refresh, get or httpx.get, sleep or time.sleep)
+    sys.stdout.write(f"{fetched} téléchargés, {skipped} déjà présents, dans {args.truth_dir}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    raise SystemExit(main())

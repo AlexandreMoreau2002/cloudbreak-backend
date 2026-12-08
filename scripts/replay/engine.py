@@ -14,19 +14,19 @@ Le fichier de relevé est celui de `tests/fixtures/generate_open_meteo_area_fixt
 """
 
 import json
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import date as date_type
-from datetime import timedelta
-from pathlib import Path
 from typing import Any
+from pathlib import Path
+from datetime import timedelta
 from unittest.mock import patch
+from dataclasses import dataclass
+from contextlib import contextmanager
+from datetime import date as date_type
+from collections.abc import Iterator, Sequence
 
 from app.domain.score import calculate_score
-from app.domain.valley_profile import select_valley
-from app.domain.weather_types import UnavailableWeather, ZoneForecast
 from app.services.weather_providers import open_meteo
+from app.domain.weather_types import UnavailableWeather
+from app.services.weather import _valley_index, _zone_from_cells
 from app.services.weather_providers.open_meteo import OpenMeteoProvider
 
 from .reference import reference_alert
@@ -81,6 +81,26 @@ class ReplayRow:
 
 def same_peak(lat_a: float, lng_a: float, lat_b: float, lng_b: float) -> bool:
     return abs(lat_a - lat_b) <= COORDINATE_TOLERANCE and abs(lng_a - lng_b) <= COORDINATE_TOLERANCE
+
+
+def row_key(row: ReplayRow) -> tuple[float, float, str, str, int]:
+    """Identité d'une heure rejouée : sommet (coordonnées arrondies), variante, date, heure."""
+    return (round(row.lat, 3), round(row.lng, 3), row.variant, row.date, row.hour)
+
+
+def dedupe_rows(rows: Sequence[ReplayRow]) -> list[ReplayRow]:
+    """Une seule ligne par heure : la première rencontrée gagne (ordre des relevés).
+
+    Deux relevés peuvent couvrir les mêmes jours (relevés d'incident d'un jour et capture de
+    14 jours du même sommet) : sans ce filtre, chaque heure commune serait comptée deux fois.
+    """
+    seen: set[tuple[float, float, str, str, int]] = set()
+    unique = []
+    for row in rows:
+        if row_key(row) not in seen:
+            seen.add(row_key(row))
+            unique.append(row)
+    return unique
 
 
 def load_peaks(path: Path = PEAKS_FILE) -> list[dict[str, Any]]:
@@ -220,13 +240,12 @@ async def replay_hour(fixture: Fixture, date: str, hour: int, variant: str) -> R
     """Rejoue une heure : V0 (sommet seul), V1 (zone, chaîne de production) et repère."""
     provider = OpenMeteoProvider(client=FixtureClient(fixture.document))  # type: ignore[arg-type]
     area = await provider.get_forecast_area(fixture.lat, fixture.lng, date, hour)
-    index = select_valley(area.points)
-    summit_cell, valley_cell = area.weather[0], area.weather[index]
+    index = _valley_index(area.points)  # même choix de vallée que l'API
+    zone = _zone_from_cells(
+        area.points[0], area.points[index], area.weather[0], area.weather[index]
+    )
     v0_score, v0_verdict, v0_cloud_base = _v0_outcome(fixture, date, hour)
 
-    missing = next(
-        (c for c in (summit_cell, valley_cell) if isinstance(c, UnavailableWeather)), None
-    )
     common: dict[str, Any] = {
         "peak": fixture.name,
         "lat": fixture.lat,
@@ -240,8 +259,7 @@ async def replay_hour(fixture: Fixture, date: str, hour: int, variant: str) -> R
         "v0_verdict": v0_verdict,
         "v0_cloud_base": v0_cloud_base,
     }
-    if missing is not None:
-        assert isinstance(missing, UnavailableWeather)
+    if isinstance(zone, UnavailableWeather):
         return ReplayRow(
             **common,
             v1_score=None,
@@ -253,17 +271,9 @@ async def replay_hour(fixture: Fixture, date: str, hour: int, variant: str) -> R
             ref_alert=None,
             valley_cloud_cover_low=None,
             summit_cloud_cover_low=None,
-            unavailable_field=missing.missing_field,
+            unavailable_field=zone.missing_field,
         )
 
-    assert not isinstance(summit_cell, UnavailableWeather)
-    assert not isinstance(valley_cell, UnavailableWeather)
-    zone = ZoneForecast(
-        summit_point=area.points[0],
-        valley_point=area.points[index],
-        summit=summit_cell,
-        valley=valley_cell,
-    )
     result = calculate_score(zone.summit, zone.valley, fixture.altitude)
     return ReplayRow(
         **common,

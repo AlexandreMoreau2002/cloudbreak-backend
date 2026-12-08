@@ -21,27 +21,29 @@ Relevés : `tests/fixtures/open_meteo_*.json` (Moucherotte) et `tests/fixtures/r
 (produits par scripts/capture_open_meteo.py, un appel réseau par relevé).
 """
 
-import argparse
-import asyncio
-import json
-import logging
 import sys
+import json
+import asyncio
+import logging
+import argparse
 from pathlib import Path
+from dataclasses import asdict
 
 from replay.cases import load_cases
+from replay.models import comparison_table, compare_pair, pair_fixtures
+from replay.metrics import DEFAULT_ALERT_MIN, VERDICT_RANK, resolve_cases
 from replay.engine import (
     DEFAULT_HOURS,
     DEFAULT_MODEL,
     ROOT,
     Fixture,
     ReplayRow,
+    dedupe_rows,
     expand_fixture_paths,
     load_fixture,
     missing_pressure_levels,
     replay_fixture,
 )
-from replay.metrics import DEFAULT_ALERT_MIN, VERDICT_RANK, resolve_cases
-from replay.models import comparison_table, compare_pair, pair_fixtures
 from replay.report import (
     alert_summary,
     metrics_report,
@@ -62,7 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--fixtures", nargs="+", type=Path, default=DEFAULT_FIXTURE_DIRS)
         command.add_argument("--hours", nargs="+", type=int, default=list(DEFAULT_HOURS))
         command.add_argument("--alert-min", choices=list(VERDICT_RANK), default=DEFAULT_ALERT_MIN)
-        command.add_argument("--format", choices=["table", "json", "csv"], default="table")
+        formats = ["table", "json", "csv"] if name == "rows" else ["table", "json"]
+        command.add_argument("--format", choices=formats, default="table")
         command.add_argument("--output", type=Path, help="fichier de sortie (défaut : écran)")
         command.add_argument("--model", default=DEFAULT_MODEL, help="modèle des relevés, ou all")
         if name == "cases":
@@ -71,8 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_fixtures(paths: list[Path], model: str) -> list[Fixture]:
+    """Relevés existants, sans doublon de fichier, captures (`capture_*`) en premier.
+
+    Les captures couvrent des plages entières depuis une même source : quand un relevé
+    d'incident d'un jour recouvre une capture, c'est la capture qui fait foi (dedupe_rows).
+    """
     existing = [path for path in paths if path.exists()]
-    fixtures = [load_fixture(path) for path in expand_fixture_paths(existing)]
+    unique = list(dict.fromkeys(p.resolve() for p in expand_fixture_paths(existing)))
+    unique.sort(key=lambda path: not path.name.startswith("capture_"))
+    fixtures = [load_fixture(path) for path in unique]
     return [f for f in fixtures if model == "all" or f.model == model]
 
 
@@ -80,7 +90,7 @@ async def replay_all(fixtures: list[Fixture], hours: list[int]) -> list[ReplayRo
     rows: list[ReplayRow] = []
     for fixture in fixtures:
         rows.extend(await replay_fixture(fixture, hours))
-    return rows
+    return dedupe_rows(rows)
 
 
 def emit(text: str, output: Path | None) -> None:
@@ -96,7 +106,10 @@ async def run(args: argparse.Namespace) -> str:
     fixtures = load_fixtures(args.fixtures, args.model)
     if not fixtures:
         raise SystemExit("aucun relevé trouvé (voir --fixtures et --model)")
-    rows = await replay_all(fixtures, args.hours)
+    cases = load_cases(args.cases) if args.command == "cases" else []
+    # un cas étiqueté à une heure hors --hours doit tout de même être rejoué
+    hours = sorted(set(args.hours) | {case.hour for case in cases if case.complete})
+    rows = await replay_all(fixtures, hours)
 
     if args.command == "rows":
         if args.format == "json":
@@ -105,7 +118,7 @@ async def run(args: argparse.Namespace) -> str:
             return rows_csv(rows)
         return f"{rows_table(rows)}\n\n{alert_summary(rows, args.alert_min)}"
 
-    resolved = resolve_cases(load_cases(args.cases), rows)
+    resolved = resolve_cases(cases, rows)
     text, structured = metrics_report(resolved, args.alert_min)
     return json.dumps(structured, indent=1, ensure_ascii=False) if args.format == "json" else text
 
@@ -125,7 +138,17 @@ async def run_models(args: argparse.Namespace) -> str:
             f"{header}\nniveaux de pression absents de {other.model} : {missing or 'aucun'}\n"
             f"{comparison_table(summaries, args.alert_min)}"
         )
-        structured.append({"peak": baseline.name, "model": other.model, "missing_levels": missing})
+        structured.append(
+            {
+                "peak": baseline.name,
+                "dates": [baseline.dates[0], baseline.dates[-1]],
+                "model": other.model,
+                "missing_levels": missing,
+                "variants": [asdict(summary) for summary in summaries],
+            }
+        )
+    if args.format == "json":
+        return json.dumps(structured, indent=1, ensure_ascii=False)
     return "\n\n".join(blocks)
 
 
@@ -142,6 +165,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.ERROR)
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    logging.basicConfig(level=logging.ERROR)  # PYTHONPATH=.:scripts requis (voir plus haut)
     raise SystemExit(main())

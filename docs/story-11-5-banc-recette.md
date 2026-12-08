@@ -39,7 +39,12 @@ python scripts/capture_open_meteo.py --peak mont-revard --start 2026-12-01 --end
 Options communes : `--fixtures` (fichiers ou dossiers ; défaut `tests/fixtures` et
 `tests/fixtures/replay`), `--hours` (défaut 6 9 12 15 18), `--model` (`best_match` par défaut, ou
 `all`), `--alert-min` (verdict à partir duquel on parle d'« alerte » : `high` par défaut, ou
-`medium`, `low`), `--format table|json|csv`, `--output`.
+`medium`, `low`), `--format table|json|csv` (`csv` pour `rows` seulement), `--output`.
+
+Relevés qui se recouvrent : une heure n'est comptée qu'une fois par sommet, variante, date et heure.
+Les captures (`capture_*`) passent en premier et font foi ; les relevés d'incident d'un jour
+(`tests/fixtures/open_meteo_*`) ne comptent que pour les jours qu'aucune capture ne couvre. La
+commande `cases` rejoue aussi l'heure de chaque cas étiqueté, même hors `--hours`.
 
 Le rejeu fait passer le relevé par le vrai `OpenMeteoProvider` (faux client HTTP), puis le choix de
 vallée de production et `calculate_score` : c'est la chaîne de l'API. V0 est rejouée depuis le seul

@@ -16,13 +16,13 @@ Le format est celui de tests/fixtures/generate_open_meteo_area_fixture.py, plus 
 altitude) et `request.models` quand le modèle n'est pas `best_match`.
 """
 
-import argparse
+import sys
 import json
 import logging
-import sys
-from datetime import UTC, date, datetime
-from pathlib import Path
+import argparse
 from typing import Any
+from pathlib import Path
+from datetime import UTC, date, datetime
 
 import httpx
 from replay.engine import DEFAULT_MODEL, find_peak, load_peaks
@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
 
     peak = find_peak(load_peaks(), slug=args.peak)
     if peak is None:
-        logger.error("sommet inconnu : %s", args.peak)
+        logger.error("capture_unknown_peak", extra={"peak": args.peak})
         return 1
     points = [(peak["lat"], peak["lng"])]
     points += ring_points(peak["lat"], peak["lng"])

@@ -1,7 +1,7 @@
 """Capture Open-Meteo du banc de recette : fonctions pures, aucun appel réseau."""
 
-import json
 import sys
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 

@@ -1,7 +1,7 @@
 """Rendu du banc de recette : tableau texte lisible, JSON ou CSV (story 11.5)."""
 
-import csv
 import io
+import csv
 import json
 from collections.abc import Sequence
 from dataclasses import asdict, fields

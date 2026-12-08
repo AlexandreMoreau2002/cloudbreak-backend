@@ -23,8 +23,8 @@ La table `tests/fixtures/score_v0_golden.json` vérifie que la formule ci-dessou
 """
 
 import math
-from dataclasses import dataclass, field
 from typing import Literal
+from dataclasses import dataclass, field
 
 V0Verdict = Literal["none", "low", "medium", "high"]
 

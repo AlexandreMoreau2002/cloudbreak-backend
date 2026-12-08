@@ -16,9 +16,9 @@ produit aucune métrique.
 """
 
 import json
+from pathlib import Path
 from dataclasses import dataclass
 from datetime import date as date_type
-from pathlib import Path
 
 SEA = "sea_visible_from_summit"
 IN_CLOUD = "summit_in_cloud"

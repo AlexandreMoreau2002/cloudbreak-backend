@@ -13,6 +13,7 @@ import replay_score  # noqa: E402
 from replay import cases as cases_mod  # noqa: E402
 from replay import metrics, models, report  # noqa: E402
 from replay.engine import (  # noqa: E402
+    dedupe_rows,
     expand_fixture_paths,
     find_peak,
     load_fixture,
@@ -20,6 +21,7 @@ from replay.engine import (  # noqa: E402
     missing_variables,
     replay_fixture,
     replay_hour,
+    row_key,
     same_peak,
     without_pressure_levels,
 )
@@ -399,3 +401,45 @@ def test_cli_models_et_erreurs(capsys: pytest.CaptureFixture[str]) -> None:
         replay_score.main(["models", "--fixtures", str(SINGLE_DAY)])
     with pytest.raises(SystemExit):
         replay_score.main(["rows", "--fixtures", str(SINGLE_DAY), "--model", "autre"])
+
+
+# ── Revue PR 68 : doublons, heures des cas, formats ───────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_dedupe_rows_garde_la_premiere_ligne_par_heure() -> None:
+    rows = await replay_fixture(load_fixture(SINGLE_DAY), (9, 12))
+    assert dedupe_rows([*rows, *rows]) == rows
+    assert len({row_key(row) for row in rows}) == 2
+
+
+@pytest.mark.asyncio
+async def test_relevés_qui_se_recouvrent_ne_comptent_qu_une_fois() -> None:
+    fixtures = replay_score.load_fixtures([SINGLE_DAY, REPLAY, REPLAY], "best_match")
+    assert fixtures[0].path.name.startswith("capture_")  # la capture fait foi
+    assert [f.path for f in fixtures].count(BEST.resolve()) == 1
+    rows = await replay_score.replay_all(fixtures, [12])
+    assert len(rows) == 14  # 14 jours, le 6 décembre n'est pas compté deux fois
+    assert len({row_key(row) for row in rows}) == len(rows)
+
+
+def test_cli_cases_rejoue_l_heure_d_un_cas_hors_hours(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"version": 1, "cases": [raw_case(hour=10)]}))
+    args = ["cases", "--cases", str(cases), "--fixtures", str(BEST), "--format", "json"]
+    assert replay_score.main([*args, "--hours", "12"]) == 0
+    report_data = json.loads(capsys.readouterr().out)
+    assert report_data["labeled"] == 1 and report_data["without_fixture"] == []
+
+
+def test_cli_models_json_et_formats_refusés(capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["models", "--fixtures", str(REPLAY), "--hours", "12", "--format", "json"]
+    assert replay_score.main(args) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data[0]["model"] == "meteofrance_seamless" and data[0]["missing_levels"] == [975]
+    assert [v["variant"] for v in data[0]["variants"]][0] == "best_match"
+    for command in ("models", "cases"):
+        with pytest.raises(SystemExit):
+            replay_score.main([command, "--format", "csv"])

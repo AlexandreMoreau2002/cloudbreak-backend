@@ -10,13 +10,14 @@ rejoués par la V1. Pour le modèle comparé, deux variantes :
                  provider acceptait un profil à 7 niveaux ; ce n'est PAS le comportement actuel.
 """
 
+from pathlib import Path
 from collections import Counter
-from collections.abc import Sequence
 from dataclasses import dataclass
+from collections.abc import Sequence
 
-from .engine import DEFAULT_MODEL, Fixture, ReplayRow, replay_fixture, same_peak
 from .metrics import alert_of
 from .report import text_table
+from .engine import DEFAULT_MODEL, Fixture, ReplayRow, replay_fixture, same_peak
 
 
 @dataclass(frozen=True)
@@ -39,10 +40,15 @@ class VariantSummary:
 def pair_fixtures(fixtures: Sequence[Fixture]) -> list[tuple[Fixture, Fixture]]:
     """Couples (best_match, autre modèle) pour le même sommet et les mêmes jours."""
     baselines = [f for f in fixtures if f.model == DEFAULT_MODEL]
-    pairs = []
+    pairs: list[tuple[Fixture, Fixture]] = []
+    seen: set[tuple[Path, Path]] = set()
     for other in (f for f in fixtures if f.model != DEFAULT_MODEL):
         for base in baselines:
+            key = (base.path.resolve(), other.path.resolve())
+            if key in seen:
+                continue
             if same_peak(base.lat, base.lng, other.lat, other.lng) and base.dates == other.dates:
+                seen.add(key)
                 pairs.append((base, other))
     return pairs
 

@@ -17,12 +17,12 @@ Taux : mers ratées / cas `sea` jugés ; fausses alertes / cas `summit_in_cloud`
 Aucun seuil « acceptable » n'est fixé ici : il est à décider avec Alex.
 """
 
+from dataclasses import dataclass
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 
-from .cases import CLEAR, IN_CLOUD, SEA, UNCERTAIN, Case
 from .engine import ReplayRow, same_peak
+from .cases import CLEAR, IN_CLOUD, SEA, UNCERTAIN, Case
 
 VERDICT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3}
 METHODS = ("v0", "v1", "reference")

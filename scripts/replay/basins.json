@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "note": "Seuils de la vérité automatique : calibrés par `replay_score.py truth-check` (spec Epic 12, §3).",
+  "thresholds": {
+    "dry_rh": 85,
+    "cloud_rh": 97,
+    "margin_m": 100,
+    "station_margin_m": 50,
+    "max_age_min": 70
+  },
+  "basins": [
+    {
+      "id": "grenoble",
+      "name": "Grenoble (Grésivaudan, cluse de l'Isère)",
+      "peak": "moucherotte",
+      "metar": "LFLS",
+      "station": {"source": "meteofrance", "id": "38567002", "name": "Chamrousse", "department": "38"},
+      "webcam_url": "https://skaping.s3.gra.io.cloud.ovh.net/lans-en-vercors/les-cretes/{yyyy}/{mm}/{dd}/large/{hh}-00.jpg"
+    },
+    {
+      "id": "chambery",
+      "name": "Chambéry (lac du Bourget)",
+      "peak": "belvedere-du-revard",
+      "metar": "LFLB",
+      "station": {"source": "meteofrance", "id": "73051001", "name": "Mont du Chat", "department": "73"},
+      "webcam_url": "https://skaping.s3.gra.io.cloud.ovh.net/grand-lac/revard/{yyyy}/{mm}/{dd}/large/{hh}-00.jpg"
+    },
+    {
+      "id": "annecy",
+      "name": "Annecy",
+      "peak": "cret-de-chatillon",
+      "metar": "LFLP",
+      "station": {"source": "meteofrance", "id": "73051001", "name": "Mont du Chat", "department": "73"}
+    },
+    {
+      "id": "geneve",
+      "name": "Genève (bassin lémanique)",
+      "peak": "la-dole",
+      "metar": "LSGG",
+      "station": {"source": "meteoswiss", "id": "dol", "name": "La Dôle", "altitude": 1670}
+    },
+    {
+      "id": "clermont",
+      "name": "Clermont-Ferrand (Limagne)",
+      "peak": "puy-de-dome",
+      "metar": "LFLC",
+      "station": {"source": "meteofrance", "id": "63098001", "name": "Chastreix", "department": "63"}
+    }
+  ]
+}

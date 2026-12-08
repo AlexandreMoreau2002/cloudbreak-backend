@@ -144,3 +144,10 @@ def test_output_refuse_plusieurs_sommets(tmp_path: Path) -> None:
     args = ["--peak", "moucherotte", "la-dole", "--start", "2026-12-01", "--end", "2026-12-02"]
     with pytest.raises(SystemExit):
         capture_open_meteo.main([*args, "--output", str(tmp_path / "x.json")])
+
+
+def test_write_document_ne_laisse_pas_de_fichier_partiel(tmp_path: Path) -> None:
+    path = tmp_path / "sub" / "capture.json"
+    capture_open_meteo.write_document(path, {"a": 1})
+    assert json.loads(path.read_text()) == {"a": 1}
+    assert [p.name for p in path.parent.iterdir()] == ["capture.json"]

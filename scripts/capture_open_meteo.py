@@ -133,8 +133,11 @@ def fetch_document(
 
 
 def write_document(path: Path, document: dict[str, Any]) -> None:
+    """Écriture atomique : une capture interrompue ne laisse jamais de fichier tronqué."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
+    partial = path.with_name(path.name + ".part")
+    partial.write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
+    partial.replace(path)
 
 
 def main(

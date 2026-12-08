@@ -67,3 +67,44 @@ Authorization: Bearer {{jwt}}
 # ❌ Heure hors limites (hour=25) → 422
 GET {{baseUrl}}/api/v1/score?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&date=2026-03-22&hour=25
 Authorization: Bearer {{jwt}}
+
+###
+# ❌ Paramètre invalide (peak_id non UUID) → 422
+GET {{baseUrl}}/api/v1/score?peak_id=pas-un-uuid&date=2026-03-22
+Authorization: Bearer {{jwt}}
+
+###
+# ❌ Date invalide → 422
+GET {{baseUrl}}/api/v1/score?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&date=pas-une-date
+Authorization: Bearer {{jwt}}
+
+###
+# ⚠️ 11.1 — Donnée météo critique absente (Open-Meteo incomplet) : HTTP 503
+#   {"detail": "...", "code": "WEATHER_UNAVAILABLE"}
+# Pas de requête ici : ce cas ne se reproduit pas à la main (il dépend de la réponse du
+# fournisseur). Il est couvert par
+#   tests/features/test_feature_score_incomplete_weather_flow.py
+
+###
+# ✅ 11.1 — Ciel dégagé (nuages bas < 45 %, aucun niveau saturé) :
+# score 0 / verdict "none", reason_code "score.context.none.clear_sky",
+# conditions.cloud_base_m = null, "available": true
+GET {{baseUrl}}/api/v1/score?peak_id=0728f7c7-a0c9-5fb0-b87d-d9edc8696840&date=2026-12-06&hour=8
+Authorization: Bearer {{jwt}}
+
+###
+# ✅ 11.1 — Semaine : chaque cellule porte "available".
+# Cellule dont une donnée critique manque :
+# {"available": false, "score": null, "reason_code": "score.unavailable.weather_incomplete",
+#  "missing_field": "cloud_cover_low"}  — les autres cellules restent calculées.
+GET {{baseUrl}}/api/v1/score/week?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&start_date=2026-12-07
+Authorization: Bearer {{jwt}}
+
+###
+# ❌ Semaine sans JWT → 403
+GET {{baseUrl}}/api/v1/score/week?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&start_date=2026-12-07
+
+###
+# ❌ Semaine, start_date invalide → 422
+GET {{baseUrl}}/api/v1/score/week?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&start_date=nope
+Authorization: Bearer {{jwt}}

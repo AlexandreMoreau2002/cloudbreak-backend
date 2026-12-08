@@ -28,3 +28,18 @@ def test_prediction_a_les_champs_attendus() -> None:
 
 def test_prediction_tablename() -> None:
     assert Prediction.__tablename__ == "predictions"
+
+
+def test_prediction_accepts_null_cloud_base() -> None:
+    pred = Prediction(
+        id=uuid.uuid4(),
+        peak_id="peak-1",
+        user_id="user-123",
+        date="2026-12-06",
+        hour=12,
+        score=0,
+        verdict="none",
+        cloud_base=None,
+        created_at=datetime.now(UTC),
+    )
+    assert pred.cloud_base is None

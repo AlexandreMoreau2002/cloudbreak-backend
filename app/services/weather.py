@@ -5,8 +5,9 @@ Rôle : intercepter les appels provider avec un cache Redis TTL 30min.
 Chaque requête unique (lat, lng, date, hour) est mise en cache après le premier appel.
 Les requêtes suivantes pour le même sommet/date/heure retournent le cache sans appel API.
 
-Clé Redis : weather:{lat}:{lng}:{date}:{hour}
-TTL       : 1 800 secondes (30 minutes)
+Clé Redis : weather:v2:{lat}:{lng}:{date}:{hour}  (semaine : weather:week:v2:{lat}:{lng}:{date})
+Le préfixe v2 (story 11.1) isole les anciennes entrées (sentinelle cloud_base=5000).
+TTL       : 1 800 secondes (30 minutes) ; semaine avec une cellule indisponible : 120 s
 """
 
 import json
@@ -16,12 +17,20 @@ from dataclasses import asdict
 
 from redis.asyncio import Redis
 
-from app.domain.weather_types import PressureLevelData, WeatherData, WeatherProvider
+from app.domain.weather_types import (
+    PressureLevelData,
+    UnavailableWeather,
+    WeatherData,
+    WeatherProvider,
+)
 
 logger = logging.getLogger(__name__)
 
 CACHE_TTL = 1800  # 30 minutes en secondes
 WEEK_CACHE_TTL = CACHE_TTL
+# Semaine avec au moins une cellule indisponible : un trou fournisseur transitoire
+# ne doit pas être servi 30 minutes à tous les utilisateurs du sommet.
+WEEK_CACHE_TTL_DEGRADED = 120
 
 
 def _weather_data_from_dict(data: dict[str, Any]) -> WeatherData:
@@ -41,6 +50,13 @@ def _weather_data_from_dict(data: dict[str, Any]) -> WeatherData:
     )
 
 
+def _weather_cell_from_dict(data: dict[str, Any]) -> WeatherData | UnavailableWeather:
+    """Désérialise une cellule de semaine : donnée complète ou cellule indisponible."""
+    if "missing_field" in data:
+        return UnavailableWeather(missing_field=data["missing_field"])
+    return _weather_data_from_dict(data)
+
+
 class WeatherService:
     def __init__(self, redis: Redis, provider: WeatherProvider) -> None:
         self._redis = redis
@@ -53,7 +69,7 @@ class WeatherService:
         2. Si HIT → désérialise et retourne
         3. Si MISS → appelle le provider, sérialise, stocke en cache, retourne
         """
-        cache_key = f"weather:{lat}:{lng}:{date}:{hour}"
+        cache_key = f"weather:v2:{lat}:{lng}:{date}:{hour}"
 
         cached = await self._redis.get(cache_key)
         if cached:
@@ -72,16 +88,16 @@ class WeatherService:
         lng: float,
         start_date: str,
         hours: tuple[int, ...],
-    ) -> dict[str, dict[int, WeatherData]]:
+    ) -> dict[str, dict[int, WeatherData | UnavailableWeather]]:
         """Retourne la semaine utile, en conservant une entrée Redis atomique pour le batch."""
-        cache_key = f"weather:week:v1:{lat}:{lng}:{start_date}"
+        cache_key = f"weather:week:v2:{lat}:{lng}:{start_date}"
         cached = await self._redis.get(cache_key)
         if cached:
             logger.info("weather_week_cache_hit", extra={"key": cache_key})
             raw_week: dict[str, dict[str, dict[str, Any]]] = json.loads(cached)
             return {
                 date: {
-                    int(hour): _weather_data_from_dict(weather) for hour, weather in by_hour.items()
+                    int(hour): _weather_cell_from_dict(weather) for hour, weather in by_hour.items()
                 }
                 for date, by_hour in raw_week.items()
             }
@@ -97,5 +113,11 @@ class WeatherService:
             date: {str(hour): asdict(weather) for hour, weather in by_hour.items()}
             for date, by_hour in weather_week.items()
         }
-        await self._redis.setex(cache_key, WEEK_CACHE_TTL, json.dumps(serialized_week))
+        degraded = any(
+            isinstance(weather, UnavailableWeather)
+            for by_hour in weather_week.values()
+            for weather in by_hour.values()
+        )
+        ttl = WEEK_CACHE_TTL_DEGRADED if degraded else WEEK_CACHE_TTL
+        await self._redis.setex(cache_key, ttl, json.dumps(serialized_week))
         return weather_week

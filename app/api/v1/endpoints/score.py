@@ -15,7 +15,10 @@ Flux :
 
 Erreurs :
   404 PEAK_NOT_FOUND       — sommet inconnu
-  503 WEATHER_UNAVAILABLE  — provider météo indisponible
+  503 WEATHER_UNAVAILABLE  — provider météo indisponible ou donnée critique manquante
+
+GET /api/v1/score/week : une donnée critique manquante ne fait pas échouer la semaine,
+seule la cellule touchée est renvoyée en `available: false` (score null, sans prédiction).
 """
 
 import uuid
@@ -37,7 +40,7 @@ from app.services.analytics import track
 from app.core.errors import ApiError, ErrorCode
 from app.services.weather import WeatherService
 from app.models.prediction import Prediction
-from app.domain.weather_types import WeatherData
+from app.domain.weather_types import UnavailableWeather, WeatherData
 from app.core.dependencies import check_quota, get_current_user, get_redis
 from app.services.rate_limit import RateLimitExceededException, RateLimitService
 from app.services.weather_providers.open_meteo import OpenMeteoProvider
@@ -52,6 +55,7 @@ from app.schemas.score import (
     ScoreCloudLayerVizSchema,
     PressureLevelSchema,
     ScoreResponse,
+    UnavailableScoreCell,
     WeekScoreResponse,
 )
 
@@ -291,7 +295,7 @@ async def get_score_week(
             start_date=start_date_iso,
             hours=WEEK_HOURS,
         )
-        weather_cells = {
+        weather_cells: dict[tuple[str, int], WeatherData | UnavailableWeather] = {
             (forecast_date, hour): weather_week[forecast_date][hour]
             for forecast_date in week_dates
             for hour in WEEK_HOURS
@@ -307,11 +311,19 @@ async def get_score_week(
         ) from exc
 
     predictions: list[Prediction] = []
-    responses: dict[str, dict[int, ScoreResponse]] = {}
+    responses: dict[str, dict[int, ScoreResponse | UnavailableScoreCell]] = {}
+    unavailable_count = 0
     for forecast_date in week_dates:
         responses[forecast_date] = {}
         for hour in WEEK_HOURS:
             weather = weather_cells[(forecast_date, hour)]
+            if isinstance(weather, UnavailableWeather):
+                # Donnée critique absente : ni score, ni verdict, ni ligne predictions.
+                unavailable_count += 1
+                responses[forecast_date][hour] = UnavailableScoreCell(
+                    missing_field=weather.missing_field
+                )
+                continue
             result = calculate_score(weather, peak_altitude=int(peak.altitude))
             presentation = build_score_presentation(
                 result=result,
@@ -345,8 +357,9 @@ async def get_score_week(
             )
 
     try:
-        db.add_all(predictions)
-        await db.commit()
+        if predictions:
+            db.add_all(predictions)
+            await db.commit()
     except Exception as exc:
         logger.error(
             "prediction_week_persist_failed",
@@ -362,7 +375,12 @@ async def get_score_week(
 
     logger.info(
         "score_week_calculated",
-        extra={"peak_id": peak_id, "start_date": start_date_iso, "cell_count": len(predictions)},
+        extra={
+            "peak_id": peak_id,
+            "start_date": start_date_iso,
+            "cell_count": len(predictions),
+            "unavailable_count": unavailable_count,
+        },
     )
     track(
         "score_week_calculated",
@@ -370,6 +388,7 @@ async def get_score_week(
         {
             "peak_id": peak_id,
             "cell_count": len(predictions),
+            "unavailable_count": unavailable_count,
             "plan": current_user.get("plan", "free"),
         },
     )

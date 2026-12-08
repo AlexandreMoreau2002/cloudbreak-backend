@@ -8,7 +8,13 @@ Comment on calcule cloud_base — méthode Skew-T :
   On scanne les niveaux de pression de bas en haut (du sol vers le sommet).
   Le premier niveau où RH >= 88% ET T-Td < 2°C définit la base des nuages.
   L'altitude est fournie directement par Open-Meteo via geopotential_height (MSL).
-  Si aucun niveau ne satisfait ces critères → ciel clair → cloud_base = 5000m.
+  Si aucun niveau ne satisfait ces critères → cloud_base = None (aucun niveau saturé détecté ;
+  ce n'est ni un ciel clair ni une altitude).
+
+Aucune valeur par défaut : une donnée utilisée par le calcul absente ou null lève
+WeatherDataIncompleteError (nom du champ), jamais un 0 ou un 5000 inventé. Seul
+temperature_2m, absent du calcul, est optionnel (None). Un horodatage manquant rend la
+cellule indisponible (champ « time »).
 
 Pourquoi Skew-T et non cloud_cover :
   cloud_cover par niveau de pression est non fiable (GitHub Open-Meteo #416).
@@ -26,7 +32,13 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from app.domain.weather_types import PressureLevelData, WeatherData, WeatherProvider
+from app.domain.weather_types import (
+    PressureLevelData,
+    UnavailableWeather,
+    WeatherData,
+    WeatherDataIncompleteError,
+    WeatherProvider,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,18 +54,18 @@ BASE_URL = "https://api.open-meteo.com/v1/forecast"
 HourlyPayload = dict[str, list[object]]
 
 
-def _estimate_cloud_base_skewt(levels: list[PressureLevelData]) -> int:
+def _estimate_cloud_base_skewt(levels: list[PressureLevelData]) -> int | None:
     """
     Estime la base des nuages via méthode Skew-T.
     Scan bottom-up : premier niveau où RH >= 88% ET T-Td < 2°C.
-    Retourne l'altitude MSL du niveau en mètres, ou 5000 si ciel clair.
+    Retourne l'altitude MSL du niveau en mètres, ou None si aucun niveau n'est saturé.
     """
     for level in sorted(levels, key=lambda lv: lv.altitude_m):
         rh_ok = level.relative_humidity >= CLOUD_RH_THRESHOLD
         spread_ok = level.dew_point_spread < CLOUD_DEWPOINT_SPREAD_MAX
         if rh_ok and spread_ok:
             return level.altitude_m
-    return 5000
+    return None
 
 
 class OpenMeteoProvider(WeatherProvider):
@@ -120,21 +132,28 @@ class OpenMeteoProvider(WeatherProvider):
     def _weather_from_hourly(hourly: HourlyPayload, date: str, index: int) -> WeatherData:
         """Normalise les vecteurs horaires Open-Meteo pour une cellule donnée."""
 
-        def value(name: str, fallback: float) -> float:
+        def value(name: str) -> float:
             values = hourly.get(name)
             if values is None or index >= len(values):
-                return fallback
+                raise WeatherDataIncompleteError(name)
             raw_value = values[index]
-            if not isinstance(raw_value, int | float):
-                raise ValueError(f"Valeur météo invalide pour {name}")
+            if isinstance(raw_value, bool) or not isinstance(raw_value, int | float):
+                raise WeatherDataIncompleteError(name)
             return float(raw_value)
+
+        def optional_value(name: str) -> float | None:
+            """Champ non utilisé par le calcul : absent ou null donne None, jamais d'erreur."""
+            try:
+                return value(name)
+            except WeatherDataIncompleteError:
+                return None
 
         pressure_levels: list[PressureLevelData] = []
         for p in PRESSURE_LEVELS:
-            temp_c = value(f"temperature_{p}hPa", 0.0)
-            rh = value(f"relative_humidity_{p}hPa", 0.0)
-            geo_height = value(f"geopotential_height_{p}hPa", 0.0)
-            dew_point = value(f"dew_point_{p}hPa", 0.0)
+            temp_c = value(f"temperature_{p}hPa")
+            rh = value(f"relative_humidity_{p}hPa")
+            geo_height = value(f"geopotential_height_{p}hPa")
+            dew_point = value(f"dew_point_{p}hPa")
             pressure_levels.append(
                 PressureLevelData(
                     pressure_hpa=p,
@@ -147,13 +166,13 @@ class OpenMeteoProvider(WeatherProvider):
 
         return WeatherData(
             cloud_base=_estimate_cloud_base_skewt(pressure_levels),
-            humidity=value("relative_humidity_2m", 70.0),
-            wind_speed=value("wind_speed_10m", 15.0),
-            temperature_2m=value("temperature_2m", 5.0),
-            temperature_850hpa=value("temperature_850hPa", 8.0),
-            temperature_925hpa=value("temperature_925hPa", 5.0),
-            pressure=value("surface_pressure", 1013.0),
-            cloud_cover_low=value("cloud_cover_low", 0.0),
+            humidity=value("relative_humidity_2m"),
+            wind_speed=value("wind_speed_10m"),
+            temperature_2m=optional_value("temperature_2m"),
+            temperature_850hpa=value("temperature_850hPa"),
+            temperature_925hpa=value("temperature_925hPa"),
+            pressure=value("surface_pressure"),
+            cloud_cover_low=value("cloud_cover_low"),
             month=date_type.fromisoformat(date).month,
             pressure_levels=pressure_levels,
         )
@@ -168,15 +187,23 @@ class OpenMeteoProvider(WeatherProvider):
         indexes: dict[tuple[str, int], int] = {}
         for index, timestamp in enumerate(timestamps):
             if not isinstance(timestamp, str):
-                raise ValueError("Horodatage Open-Meteo invalide")
+                # Horodatage null : seule la cellule concernée deviendra indisponible ("time").
+                continue
             local_datetime = datetime.fromisoformat(timestamp)
             indexes.setdefault((local_datetime.date().isoformat(), local_datetime.hour), index)
         return indexes
 
     async def get_forecast(self, lat: float, lng: float, date: str, hour: int = 6) -> WeatherData:
-        """Retourne la prévision normalisée d'une heure sans changer le contrat existant."""
+        """Retourne la prévision normalisée d'une heure, repérée par son horodatage local.
+
+        L'index n'est jamais l'heure elle-même : un jour de changement d'heure compte 23 ou
+        25 valeurs. Une heure absente des horodatages lève WeatherDataIncompleteError("time").
+        """
         hourly = await self._get_hourly_payload(lat, lng, date, date)
-        return self._weather_from_hourly(hourly, date, hour)
+        index = self._hourly_indexes(hourly).get((date, hour))
+        if index is None:
+            raise WeatherDataIncompleteError("time")
+        return self._weather_from_hourly(hourly, date, index)
 
     async def get_week_forecast(
         self,
@@ -184,20 +211,31 @@ class OpenMeteoProvider(WeatherProvider):
         lng: float,
         start_date: str,
         hours: tuple[int, ...],
-    ) -> dict[str, dict[int, WeatherData]]:
-        """Retourne les heures utiles de sept jours depuis une seule réponse Open-Meteo."""
+    ) -> dict[str, dict[int, WeatherData | UnavailableWeather]]:
+        """Retourne les heures utiles de sept jours depuis une seule réponse Open-Meteo.
+
+        Une cellule dont une donnée critique manque devient UnavailableWeather : elle
+        n'invalide ni la semaine ni les autres cellules.
+        """
         first_day = date_type.fromisoformat(start_date)
         days = [first_day + timedelta(days=offset) for offset in range(7)]
         hourly = await self._get_hourly_payload(lat, lng, start_date, days[-1].isoformat())
         indexes = self._hourly_indexes(hourly)
-        return {
-            day.isoformat(): {
-                hour: self._weather_from_hourly(
-                    hourly,
-                    day.isoformat(),
-                    indexes[(day.isoformat(), hour)],
-                )
-                for hour in hours
-            }
-            for day in days
-        }
+        week: dict[str, dict[int, WeatherData | UnavailableWeather]] = {}
+        for day in days:
+            week[day.isoformat()] = {}
+            for hour in hours:
+                try:
+                    index = indexes.get((day.isoformat(), hour))
+                    if index is None:
+                        raise WeatherDataIncompleteError("time")
+                    week[day.isoformat()][hour] = self._weather_from_hourly(
+                        hourly, day.isoformat(), index
+                    )
+                except WeatherDataIncompleteError as exc:
+                    logger.warning(
+                        "weather_cell_incomplete",
+                        extra={"date": day.isoformat(), "hour": hour, "field": exc.field},
+                    )
+                    week[day.isoformat()][hour] = UnavailableWeather(missing_field=exc.field)
+        return week

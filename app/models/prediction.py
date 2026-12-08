@@ -24,5 +24,5 @@ class Prediction(Base):
     hour = Column(Integer, nullable=False)
     score = Column(Integer, nullable=False)
     verdict = Column(String, nullable=False)
-    cloud_base = Column(Float, nullable=False)
+    cloud_base = Column(Float, nullable=True)  # NULL = aucun niveau saturé (story 11.1)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC))

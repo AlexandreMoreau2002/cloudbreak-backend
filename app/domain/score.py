@@ -1,14 +1,18 @@
 """
 Algorithme de score mer de nuage.
 
-Conditions bloquantes (éliminatoires — retournent verdict "none") :
-  1. cloud_base >= peak_altitude → les nuages sont au-dessus ou au niveau du sommet
-     → pas de mer de nuage physiquement possible
-  2. cloud_cover_low < 45.0% → couche basse trop fragmentée
-     → pas assez de nuages bas pour mériter un score
+Conditions bloquantes (éliminatoires — retournent verdict "none", score 0) :
+  1. cloud_base is None (aucun niveau saturé détecté) ou cloud_base >= peak_altitude
+     → pas de couche sous le sommet détectée
+  2. cloud_cover_low < 45.0% → pas assez de nuages bas pour mériter un score
+
+Raison affichée (score_context._context_payload), deux codes seulement pour "none" :
+  none.clear_sky       : cloud_cover_low < 45 % (on voit le ciel) — prioritaire, seul cas "soleil"
+  none.overcast_summit : cloud_cover_low >= 45 % et couche au niveau/au-dessus du sommet
+                         (ou sommet pris dans le nuage sans niveau saturé localisé)
 
 Score conditionnel (seulement si conditions non bloquantes) :
-  Les 4 composantes sont des indicateurs de qualité de la mer de nuage,
+  Les 5 composantes sont des indicateurs de qualité de la mer de nuage,
   présentés honnêtement — pas un score de précision calibré.
 
   cloud_base_score  : nuages bien sous le sommet → score 1.0
@@ -92,10 +96,10 @@ def calculate_score(weather: WeatherData, peak_altitude: int) -> ScoreResult:
     Calcule le score de probabilité de mer de nuage.
 
     Conditions bloquantes (éliminatoires) vérifiées en premier :
-    1. cloud_base >= peak_altitude → nuages au-dessus du sommet → "none"
-    2. cloud_cover_low < 45% → couche trop fragmentée → "none"
+    1. cloud_base None ou >= peak_altitude → pas de couche sous le sommet → "none"
+    2. cloud_cover_low < 45% → pas assez de nuages bas → "none"
 
-    Si aucune condition bloquante : calcul du score sur 4 composantes pondérées.
+    Si aucune condition bloquante : calcul du score sur 5 composantes pondérées.
 
     Args:
         weather       : données météo normalisées
@@ -104,12 +108,13 @@ def calculate_score(weather: WeatherData, peak_altitude: int) -> ScoreResult:
     Returns:
         ScoreResult avec score (0-100), verdict, cloud_base, et détail des composantes
     """
-    # Condition bloquante 1 : nuages au-dessus du sommet → mer de nuage physiquement impossible
-    if weather.cloud_base >= peak_altitude:
+    # Condition bloquante 1 : aucune couche saturée détectée (None) ou couche au-dessus du sommet
+    cloud_base = weather.cloud_base
+    if cloud_base is None or cloud_base >= peak_altitude:
         return ScoreResult(
             score=0,
             verdict="none",
-            cloud_base=weather.cloud_base,
+            cloud_base=cloud_base,
             conditions=_zero_conditions(),
         )
 
@@ -122,7 +127,7 @@ def calculate_score(weather: WeatherData, peak_altitude: int) -> ScoreResult:
             conditions=_zero_conditions(),
         )
 
-    cb = _cloud_base_component(weather.cloud_base, peak_altitude)
+    cb = _cloud_base_component(cloud_base, peak_altitude)
     hum = _humidity_component(weather.humidity)
     wind = _wind_component(weather.wind_speed)
     inv = _inversion_component(weather.temperature_925hpa, weather.temperature_850hpa)
@@ -142,7 +147,7 @@ def calculate_score(weather: WeatherData, peak_altitude: int) -> ScoreResult:
     if (
         final_score >= 70
         and weather.temperature_850hpa > weather.temperature_925hpa
-        and weather.cloud_base <= peak_altitude - HIGH_MIN_MARGIN_BELOW_SUMMIT
+        and cloud_base <= peak_altitude - HIGH_MIN_MARGIN_BELOW_SUMMIT
         and weather.cloud_cover_low >= HIGH_MIN_LOW_CLOUD_COVER
     ):
         verdict = "high"
@@ -154,7 +159,7 @@ def calculate_score(weather: WeatherData, peak_altitude: int) -> ScoreResult:
     return ScoreResult(
         score=final_score,
         verdict=verdict,
-        cloud_base=weather.cloud_base,
+        cloud_base=cloud_base,
         conditions=ScoreConditions(
             cloud_base_score=round(cb, 3),
             humidity_score=round(hum, 3),

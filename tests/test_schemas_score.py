@@ -1,4 +1,4 @@
-from app.schemas.score import ScoreResponse, WeekScoreResponse
+from app.schemas.score import ScoreResponse, UnavailableScoreCell, WeekScoreResponse
 
 
 def test_score_response_supports_region_and_context_codes() -> None:
@@ -77,3 +77,96 @@ def test_week_score_response_keeps_dates_and_integer_hours() -> None:
     payload = WeekScoreResponse(by_date={"2026-10-12": {6: score}})
 
     assert payload.by_date["2026-10-12"][6].prediction_id == "pred-uuid-1"
+
+
+def _minimal_score_payload(**overrides: object) -> dict:
+    payload: dict = {
+        "score": 0,
+        "verdict": "none",
+        "label_code": "score.label.none",
+        "context_code": "score.context.none.overcast_summit",
+        "cloud_base": None,
+        "peak_slug": "moucherotte",
+        "prediction_id": "pred-uuid-1",
+        "stability_hours": 8,
+        "conditions": {
+            "cloud_base_score": 0.0,
+            "humidity_score": 0.0,
+            "wind_score": 0.0,
+            "inversion_score": 0.0,
+            "pressure_score": 0.0,
+            "cloud_base_m": None,
+            "humidity_pct": 71.0,
+            "wind_speed_kmh": 6.5,
+            "inversion_delta_c": -2.2,
+            "inversion_detected": False,
+            "pressure_hpa": 824.1,
+            "cloud_cover_low_pct": 90.0,
+        },
+        "cloud_layer_viz": {"summit_altitude": 1901, "cloud_base": None, "pressure_levels": []},
+        "peak_name": "Moucherotte",
+        "peak_altitude": 1901,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_score_response_accepts_null_cloud_base_and_is_available() -> None:
+    payload = ScoreResponse.model_validate(_minimal_score_payload())
+
+    assert payload.cloud_base is None
+    assert payload.conditions.cloud_base_m is None
+    assert payload.cloud_layer_viz.cloud_base is None
+    assert payload.available is True
+    assert payload.model_dump()["available"] is True
+
+
+def test_unavailable_cell_has_no_score_verdict_or_weather_code() -> None:
+    cell = UnavailableScoreCell(missing_field="cloud_cover_low")
+
+    assert cell.model_dump() == {
+        "available": False,
+        "score": None,
+        "reason_code": "score.unavailable.weather_incomplete",
+        "missing_field": "cloud_cover_low",
+    }
+
+
+def test_week_response_mixes_available_and_unavailable_cells() -> None:
+    week = WeekScoreResponse.model_validate(
+        {
+            "by_date": {
+                "2026-12-06": {
+                    6: _minimal_score_payload(available=True),
+                    8: {
+                        "available": False,
+                        "score": None,
+                        "reason_code": "score.unavailable.weather_incomplete",
+                        "missing_field": "wind_speed_10m",
+                    },
+                }
+            }
+        }
+    )
+
+    cells = week.by_date["2026-12-06"]
+    assert isinstance(cells[6], ScoreResponse)
+    assert isinstance(cells[8], UnavailableScoreCell)
+    assert week.model_dump()["by_date"]["2026-12-06"][8]["available"] is False
+
+
+def test_week_cell_union_is_discriminated_by_available_in_openapi() -> None:
+    schema = WeekScoreResponse.model_json_schema()
+    cell_schema = schema["properties"]["by_date"]["additionalProperties"]["additionalProperties"]
+
+    assert cell_schema["discriminator"]["propertyName"] == "available"
+
+
+def test_week_cell_without_available_is_rejected() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    payload = _minimal_score_payload()  # sans "available"
+
+    with pytest.raises(ValidationError):
+        WeekScoreResponse.model_validate({"by_date": {"2026-12-06": {6: payload}}})

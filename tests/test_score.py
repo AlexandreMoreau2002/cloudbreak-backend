@@ -492,7 +492,7 @@ class TestPresentationHelpers:
             result,
             weather(cloud_base=1400, cloud_cover_low=10.0, month=7),
             peak_altitude=1500,
-        ) == ("score.context.none.low_cloud_cover", {})
+        ) == ("score.context.none.clear_sky", {})
 
     def test_context_payload_detecte_le_facteur_dominant(self) -> None:
         target_weather = weather(
@@ -528,12 +528,12 @@ class TestPresentationHelpers:
             none_result,
             weather(cloud_base=1700, cloud_cover_low=50.0),
             peak_altitude=1500,
-        ) == ("score.context.none.cloud_base_above_summit", {})
+        ) == ("score.context.none.overcast_summit", {})
         assert _context_payload(
             none_result,
             weather(cloud_base=1200, cloud_cover_low=10.0),
             peak_altitude=1500,
-        ) == ("score.context.none.low_cloud_cover", {})
+        ) == ("score.context.none.clear_sky", {})
 
         humidity_result = cast(
             ScoreResult,
@@ -837,3 +837,84 @@ class TestPresentationHelpers:
         assert presentation["cloud_layer_viz"]["summit_altitude"] == 1500
         assert presentation["cloud_layer_viz"]["cloud_base"] == 700
         assert presentation["cloud_layer_viz"]["pressure_levels"][0]["pressure_hpa"] == 925
+
+
+# ── Story 11.1 : cloud_base nullable et codes de raison ─────────────────────
+
+
+class TestCloudBaseNullable:
+    """cloud_base None = aucun niveau saturé détecté (plus de sentinelle 5000)."""
+
+    def test_cloud_base_none_couverture_haute_overcast_summit(self) -> None:
+        target = weather(cloud_cover_low=93.0)
+        target.cloud_base = None
+        result = calculate_score(target, peak_altitude=1500)
+        assert result["score"] == 0
+        assert result["verdict"] == "none"
+        assert result["cloud_base"] is None
+        assert _context_payload(result, target, 1500) == ("score.context.none.overcast_summit", {})
+
+    def test_cloud_base_none_couverture_basse_clear_sky(self) -> None:
+        target = weather(cloud_cover_low=0.0)
+        target.cloud_base = None
+        result = calculate_score(target, peak_altitude=1500)
+        assert result["verdict"] == "none"
+        assert _context_payload(result, target, 1500) == ("score.context.none.clear_sky", {})
+
+    def test_clear_sky_prioritaire_quand_les_deux_barrieres_sont_vraies(self) -> None:
+        """Cas du 6/12 au Moucherotte : couverture 0 % et aucun niveau saturé."""
+        target = weather(cloud_base=1700, cloud_cover_low=0.0)
+        result = calculate_score(target, peak_altitude=1500)
+        assert _context_payload(result, target, 1500) == ("score.context.none.clear_sky", {})
+
+    def test_seuil_45_exact_n_est_plus_clear_sky(self) -> None:
+        target = weather(cloud_base=1700, cloud_cover_low=45.0)
+        result = calculate_score(target, peak_altitude=1500)
+        assert _context_payload(result, target, 1500) == ("score.context.none.overcast_summit", {})
+
+    def test_couche_au_niveau_du_sommet_overcast_summit(self) -> None:
+        target = weather(cloud_base=1500, cloud_cover_low=80.0)
+        result = calculate_score(target, peak_altitude=1500)
+        assert _context_payload(result, target, 1500) == ("score.context.none.overcast_summit", {})
+
+    def test_cloud_base_sous_sommet_et_ciel_couvert_n_est_pas_none(self) -> None:
+        target = weather(cloud_base=800, cloud_cover_low=80.0)
+        assert calculate_score(target, peak_altitude=1500)["verdict"] != "none"
+
+    def test_cloud_layer_viz_accepte_cloud_base_none(self) -> None:
+        target = weather(cloud_cover_low=93.0)
+        target.cloud_base = None
+        result = calculate_score(target, peak_altitude=1500)
+        presentation = build_score_presentation(result, target, "2026-12-06", 45.1, 5.6, 1500)
+        assert presentation["cloud_layer_viz"]["cloud_base"] is None
+        assert presentation["context_code"] == "score.context.none.overcast_summit"
+        assert presentation["stability_hours"] == 8
+
+
+class TestNonRegressionV0:
+    """Scores et verdicts numériques de la V0 inchangés (11.1 ne change que les codes)."""
+
+    def test_golden_v0(self) -> None:
+        import json
+        from pathlib import Path
+
+        golden = json.loads(
+            (Path(__file__).parent / "fixtures" / "score_v0_golden.json").read_text()
+        )
+        assert len(golden["cases"]) == 687  # 672 de grille + 15 cas limites
+        for case in golden["cases"]:
+            target = WeatherData(
+                cloud_base=case["cloud_base"],
+                humidity=case["humidity"],
+                wind_speed=case["wind_speed"],
+                temperature_2m=5.0,
+                temperature_850hpa=case["temperature_850hpa"],
+                temperature_925hpa=case["temperature_925hpa"],
+                pressure=case["pressure"],
+                cloud_cover_low=case["cloud_cover_low"],
+                month=3,
+            )
+            result = calculate_score(target, peak_altitude=golden["peak_altitude"])
+            assert result["score"] == case["score"], case
+            assert result["verdict"] == case["verdict"], case
+            assert dict(result["conditions"]) == case["conditions"], case

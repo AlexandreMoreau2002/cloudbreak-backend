@@ -129,7 +129,7 @@ def test_medium_context_borderline_window_fallback() -> None:
     ) == ("score.context.medium.borderline_window", {})
 
 
-def test_none_context_cloud_base_above_summit() -> None:
+def test_none_context_overcast_summit() -> None:
     result = cast(
         ScoreResult,
         {
@@ -144,7 +144,7 @@ def test_none_context_cloud_base_above_summit() -> None:
         result,
         weather(cloud_base=1600, cloud_cover_low=80.0),
         peak_altitude=1500,
-    ) == ("score.context.none.cloud_base_above_summit", {})
+    ) == ("score.context.none.overcast_summit", {})
 
 
 def test_high_context_favorable_window() -> None:

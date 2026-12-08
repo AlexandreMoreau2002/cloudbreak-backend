@@ -22,6 +22,7 @@ from app.main import app
 from tests.weather_helpers import zone_of
 from app.core.dependencies import get_current_user, get_redis
 from app.db.session import get_db
+from app.services.quota import RELEASE_SCRIPT
 from app.domain.weather_types import (
     PressureLevelData,
     UnavailableWeather,
@@ -750,3 +751,149 @@ async def test_score_week_toute_la_semaine_indisponible_ne_persiste_rien(
     cells = [cell for by_hour in response.json()["by_date"].values() for cell in by_hour.values()]
     assert all(cell["available"] is False for cell in cells)
     mock_db.add_all.assert_not_called()
+
+
+# ── Quota rendu quand le score échoue (PR 67) ──
+
+
+def _today_user_quota_key() -> str:
+    """Clé quota du jour de MOCK_USER, telle que check_quota la remplit."""
+    return f"quota:{MOCK_USER['id']}:{datetime.now(UTC).strftime('%Y-%m-%d')}"
+
+
+def _release_calls(redis: AsyncMock) -> list[tuple[object, ...]]:
+    """Appels `eval` du script qui rend un sommet (les autres sont la vérification du quota)."""
+    return [c.args for c in redis.eval.await_args_list if c.args and c.args[0] == RELEASE_SCRIPT]
+
+
+def _assert_released_today(redis: AsyncMock, peak_id: str) -> None:
+    key = _today_user_quota_key()
+    assert _release_calls(redis) == [(RELEASE_SCRIPT, 2, key, f"{key}:shared", peak_id)]
+
+
+@pytest.mark.asyncio
+async def test_score_weather_unavailable_refunds_the_peak_just_unlocked(
+    auth_override: AsyncMock,
+) -> None:
+    """Un 503 météo sur /score rend le sommet que la requête venait d'ouvrir."""
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
+        new_callable=AsyncMock,
+        side_effect=Exception("timeout"),
+    )
+
+    with patch_peak, patch_weather:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score",
+                params={"peak_id": "peak-1", "date": "2026-10-15", "hour": 7},
+            )
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "WEATHER_UNAVAILABLE"
+    _assert_released_today(auth_override, "peak-1")
+
+
+@pytest.mark.asyncio
+async def test_score_weather_unavailable_keeps_a_peak_unlocked_earlier(
+    auth_override: AsyncMock,
+) -> None:
+    """Un sommet déjà ouvert plus tôt dans la journée reste ouvert après un 503."""
+    auth_override.eval.return_value = 0
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
+        new_callable=AsyncMock,
+        side_effect=Exception("timeout"),
+    )
+
+    with patch_peak, patch_weather:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score",
+                params={"peak_id": "peak-1", "date": "2026-10-15", "hour": 7},
+            )
+
+    assert response.status_code == 503
+    assert _release_calls(auth_override) == []
+
+
+@pytest.mark.asyncio
+async def test_score_week_weather_unavailable_refunds_the_peak_just_unlocked(
+    auth_override: AsyncMock,
+) -> None:
+    """Un 503 météo sur /score/week rend aussi le sommet ouvert par la requête."""
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_week_forecast_area",
+        new_callable=AsyncMock,
+        side_effect=Exception("timeout"),
+    )
+
+    with patch_peak, patch_weather:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score/week",
+                params={"peak_id": "peak-1", "start_date": WEEK_START_DATE.isoformat()},
+            )
+
+    assert response.status_code == 503
+    _assert_released_today(auth_override, "peak-1")
+
+
+@pytest.mark.asyncio
+async def test_score_success_keeps_the_quota_consumed(auth_override: AsyncMock) -> None:
+    """Une réponse 200 ne rend rien : le sommet reste consommé pour la journée."""
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
+        new_callable=AsyncMock,
+        return_value=zone_of(MOCK_WEATHER),
+    )
+
+    with patch_peak, patch_weather:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score",
+                params={"peak_id": "peak-1", "date": "2026-10-15", "hour": 7},
+            )
+
+    assert response.status_code == 200
+    assert _release_calls(auth_override) == []
+
+
+@pytest.mark.asyncio
+async def test_score_unknown_peak_refunds_the_peak_just_unlocked(
+    auth_override: AsyncMock,
+) -> None:
+    """Un sommet introuvable (404) ne coûte pas le check du jour."""
+    with patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=None,
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score",
+                params={"peak_id": "peak-1", "date": "2026-10-15", "hour": 7},
+            )
+
+    assert response.status_code == 404
+    _assert_released_today(auth_override, "peak-1")

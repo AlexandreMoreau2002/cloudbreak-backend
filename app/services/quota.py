@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 CHECK_AND_INCREMENT_SCRIPT = """
 if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then
+    redis.call('SADD', KEYS[2], ARGV[1])
+    redis.call('EXPIRE', KEYS[2], ARGV[3])
     return 0
 end
 
@@ -34,6 +36,22 @@ redis.call('SADD', KEYS[1], ARGV[1])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1
 """
+
+# Rend un sommet seulement si aucune autre requête ne s'est appuyée sur lui (SET `:shared`,
+# rempli par le script ci-dessus quand le sommet était déjà ouvert). Sans ce garde-fou, une
+# requête qui échoue exprès pourrait vider le SET pendant qu'une autre est servie sur le même
+# sommet, et ouvrir un nouveau sommet gratuit à chaque tour (audit 2026-12-08).
+RELEASE_SCRIPT = """
+if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then
+    return 0
+end
+return redis.call('SREM', KEYS[1], ARGV[1])
+"""
+
+
+def _shared_key(quota_key: str) -> str:
+    """SET des sommets demandés par plus d'une requête dans la journée (jamais rendus)."""
+    return f"{quota_key}:shared"
 
 
 def _escape_glob(value: str) -> str:
@@ -61,7 +79,7 @@ class QuotaService:
         self._redis = redis
         self._daily_limit = daily_limit
 
-    async def check_and_increment(self, user_id: str, date: str, peak_id: str) -> None:
+    async def check_and_increment(self, user_id: str, date: str, peak_id: str) -> bool:
         """
         Vérifie le quota et déverrouille le sommet si nécessaire.
 
@@ -74,26 +92,54 @@ class QuotaService:
             date: Date ISO 8601 (ex: "2026-04-01")
             peak_id: ID du sommet consulté
 
+        Returns:
+            True si cette requête vient de déverrouiller le sommet, False s'il l'était déjà
+
         Raises:
             QuotaExceededException: Si quota de sommets uniques dépassé
         """
-        await self._check_and_increment(self._user_quota_key(user_id, date), peak_id)
+        return await self._check_and_increment(self._user_quota_key(user_id, date), peak_id)
 
     async def check_and_increment_installation(
         self, installation_hash: str, date: str, peak_id: str
-    ) -> None:
-        """Vérifie le quota quotidien attaché à une installation hachée."""
-        await self._check_and_increment(f"quota:installation:{installation_hash}:{date}", peak_id)
+    ) -> bool:
+        """Vérifie le quota quotidien attaché à une installation hachée.
 
-    async def _check_and_increment(self, quota_key: str, peak_id: str) -> None:
+        Returns:
+            True si cette requête vient de déverrouiller le sommet, False s'il l'était déjà
+        """
+        return await self._check_and_increment(
+            self._installation_quota_key(installation_hash, date), peak_id
+        )
+
+    async def release(self, user_id: str, date: str, peak_id: str) -> bool:
+        """Rend un sommet déverrouillé à tort (réponse en échec) au quota utilisateur.
+
+        Returns:
+            True si le sommet a été rendu, False s'il était absent ou utilisé par une autre requête
+        """
+        return await self._release(self._user_quota_key(user_id, date), peak_id)
+
+    async def release_installation(self, installation_hash: str, date: str, peak_id: str) -> bool:
+        """Rend un sommet déverrouillé à tort au quota de l'installation (voir `release`)."""
+        return await self._release(self._installation_quota_key(installation_hash, date), peak_id)
+
+    async def _release(self, quota_key: str, peak_id: str) -> bool:
+        result = await self._redis.eval(
+            RELEASE_SCRIPT, 2, quota_key, _shared_key(quota_key), peak_id
+        )  # type: ignore[misc]
+        return bool(result == 1)
+
+    async def _check_and_increment(self, quota_key: str, peak_id: str) -> bool:
         """Déverrouille un sommet dans un SET quotidien, dans la limite configurée."""
         now_utc = datetime.now(UTC)
         tomorrow = now_utc.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
         ttl = max(1, ceil((tomorrow - now_utc).total_seconds()))
         result = await self._redis.eval(
             CHECK_AND_INCREMENT_SCRIPT,
-            1,
+            2,
             quota_key,
+            _shared_key(quota_key),
             peak_id,
             str(self._daily_limit),
             str(ttl),
@@ -107,11 +153,17 @@ class QuotaService:
                 },
             )
             raise QuotaExceededException("Daily quota exceeded")
+        return bool(result == 1)
 
     @staticmethod
     def _user_quota_key(user_id: str, date: str) -> str:
         """Construit la clé quota utilisateur historique."""
         return f"quota:{user_id}:{date}"
+
+    @staticmethod
+    def _installation_quota_key(installation_hash: str, date: str) -> str:
+        """Construit la clé quota d'une installation hachée."""
+        return f"quota:installation:{installation_hash}:{date}"
 
     async def get_remaining_checks(self, user_id: str, date: str) -> int:
         """

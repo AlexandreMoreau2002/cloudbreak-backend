@@ -317,11 +317,28 @@ async def check_quota(
             ) from None
 
     quota_service = QuotaService(redis)
+    installation_unlocked = False
     try:
         if installation_hash is not None:
-            await quota_service.check_and_increment_installation(installation_hash, today, peak_id)
-        await quota_service.check_and_increment(str(user_id), today, peak_id)
+            installation_unlocked = await quota_service.check_and_increment_installation(
+                installation_hash, today, peak_id
+            )
+        user_unlocked = await quota_service.check_and_increment(str(user_id), today, peak_id)
     except QuotaExceededException:
+        if installation_hash is not None and installation_unlocked:
+            # Le compte refuse : l'installation ne doit pas garder ce sommet pour la journée
+            await refund_quota(
+                {
+                    "id": user_id,
+                    "quota_unlock": {
+                        "date": today,
+                        "peak_id": peak_id,
+                        "user": False,
+                        "installation_hash": installation_hash,
+                    },
+                },
+                redis,
+            )
         logger.warning(
             "score_quota_exceeded",
             extra={
@@ -340,5 +357,54 @@ async def check_quota(
             },
         ) from None
 
+    # Ce que cette requête a déverrouillé, pour le rendre si la réponse échoue (refund_quota)
+    user["quota_unlock"] = {
+        "date": today,
+        "peak_id": peak_id,
+        "user": user_unlocked,
+        "installation_hash": installation_hash if installation_unlocked else None,
+    }
     user["plan"] = "free"
     return user
+
+
+async def refund_quota(user: dict[str, Any], redis: Redis) -> None:
+    """Rend le sommet que cette requête a déverrouillé, quand elle échoue sans score (503).
+
+    Ne touche qu'aux SET que la requête a remplis : un sommet ouvert plus tôt dans la
+    journée reste ouvert. Best-effort : une panne Redis est loggée et ne remplace jamais
+    l'erreur d'origine.
+    """
+    unlock = user.pop("quota_unlock", None)
+    if not unlock:
+        return
+    quota_service = QuotaService(redis)
+    released: list[bool] = []
+    try:
+        if unlock["installation_hash"] is not None:
+            released.append(
+                await quota_service.release_installation(
+                    unlock["installation_hash"], unlock["date"], unlock["peak_id"]
+                )
+            )
+        if unlock["user"]:
+            released.append(
+                await quota_service.release(str(user["id"]), unlock["date"], unlock["peak_id"])
+            )
+    except Exception:
+        logger.warning(
+            "quota_refund_failed",
+            extra={"peak_id": unlock["peak_id"], "user_hash": _identifier_hash(user["id"])},
+            exc_info=True,
+        )
+        return
+    if not released:
+        return
+    logger.info(
+        "quota_refunded" if all(released) else "quota_refund_skipped",
+        extra={
+            "peak_id": unlock["peak_id"],
+            "user_hash": _identifier_hash(user["id"]),
+            "released": released,
+        },
+    )

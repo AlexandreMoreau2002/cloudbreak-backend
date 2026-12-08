@@ -260,12 +260,18 @@ async def run_truth(args: argparse.Namespace) -> str:
         for fixture in load_fixtures(args.fixtures, args.model)
     ]
     rows = await replay_all([fixture for fixture in fixtures if fixture.dates], args.hours)
-    text, structured = truth_report(join(slots, rows, coords), args.alert_min)
+    try:
+        judged = join(slots, rows, coords)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    text, structured = truth_report(judged, args.alert_min)
     if TEST in args.datasets:
+        # le journal ne garde que les chiffres du jeu de test, jamais mêlés aux autres jeux
         summary = " ; ".join(
-            f"{horizon} {data['v1']['detected']}/{data['v1']['sea']} détectées, "
-            f"{data['v1']['correct_alerts']}/{data['v1']['alerts']} annonces justes"
-            for horizon, data in structured["by_horizon"].items()
+            f"{name} {data['detected']}/{data['sea']} détectées, "
+            f"{data['correct_alerts']}/{data['alerts']} annonces justes"
+            for name, data in structured["by_dataset"].items()
+            if name.startswith(f"{TEST} ")
         )
         record_test_usage(args.usage_log, args.version, "truth test", summary, today)
     if args.format == "json":

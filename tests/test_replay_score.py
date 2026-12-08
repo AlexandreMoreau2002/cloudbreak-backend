@@ -547,6 +547,17 @@ def test_cli_truth_jeu_de_test_trace(tmp_path: Path) -> None:
     assert len(lines) == 2 and ",v1-essai,truth test," in lines[1]
 
 
+def test_cli_truth_refuse_les_modeles_melanges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def mixed(*_: object) -> None:
+        raise ValueError("évaluer un modèle à la fois")
+
+    monkeypatch.setattr(replay_score, "join", mixed)
+    with pytest.raises(SystemExit, match="un modèle à la fois"):
+        replay_score.main(["truth", *truth_setup(tmp_path), "--fixtures", str(BEST)])
+
+
 def test_cli_truth_check(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert replay_score.main(["truth-check", *truth_setup(tmp_path)]) == 0
     out = capsys.readouterr().out

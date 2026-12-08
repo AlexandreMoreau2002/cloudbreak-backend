@@ -6,7 +6,8 @@ Une « annonce » est un verdict au moins égal à --alert-min (high par défaut
 prévision exploitable est compté à part (indisponible). Les chiffres sont donnés par horizon
 (historique, J+0, J+1, J+2), car un même créneau est jugé une fois par prévision.
 Seuil MEP (spec Epic 12, §1) : au moins 75 % des mers sûres détectées et au moins 85 %
-d'annonces justes.
+d'annonces justes. Il se lit par horizon sur le jeu de test et sur le direct seulement : les
+jeux de réglage et de validation ont servi à régler le score, ils ne peuvent pas le juger.
 """
 
 from typing import Any
@@ -16,12 +17,13 @@ from collections.abc import Callable, Mapping, Sequence
 
 from .engine import ReplayRow
 from .report import text_table
-from .datasets import dataset_of
+from .datasets import LIVE, TEST, dataset_of
 from .truth import DOUBT, NO_SEA, SEA, TruthSlot
 from .metrics import DEFAULT_ALERT_MIN, METHODS, alert_of
 
 RELEASE_DETECTION = 0.75
 RELEASE_PRECISION = 0.85
+DECISION_DATASETS = (TEST, LIVE)
 HISTORICAL = "historique"
 NO_FORECAST = "sans_prevision"
 HEADERS = [
@@ -74,7 +76,11 @@ def join(
     rows: Sequence[ReplayRow],
     peak_coords: Mapping[str, tuple[float, float]],
 ) -> list[Judged]:
-    """Une entrée par (créneau, ligne rejouée) ; une entrée sans ligne si aucune prévision."""
+    """Une entrée par (créneau, ligne rejouée) ; une entrée sans ligne si aucune prévision.
+
+    Un créneau a au plus une prévision par horizon : deux lignes au même horizon viennent de
+    modèles ou de variantes mélangés, et chaque créneau serait compté plusieurs fois.
+    """
     index: dict[tuple[float, float, str, int], list[ReplayRow]] = defaultdict(list)
     for row in rows:
         index[_key(row.lat, row.lng, row.date, row.hour)].append(row)
@@ -83,6 +89,12 @@ def join(
         lat, lng = peak_coords[slot.basin]
         matches = index.get(_key(lat, lng, slot.date, slot.hour), [])
         dataset = dataset_of(slot.date)
+        horizons = [row.horizon_days for row in matches]
+        if len(set(horizons)) != len(horizons):
+            raise ValueError(
+                f"plusieurs prévisions pour {slot.basin} {slot.date} {slot.hour} h au même "
+                "horizon (modèles ou variantes mélangés) : évaluer un modèle à la fois"
+            )
         if not matches:
             judged.append(Judged(slot, None, dataset))
         for row in matches:
@@ -222,16 +234,19 @@ def truth_report(
 
     horizon_lines: list[list[object]] = []
     by_horizon: dict[str, dict[str, Any]] = {}
-    release: dict[str, bool] = {}
     for horizon, group in grouped(items, horizon_label).items():
         by_horizon[horizon] = {}
         for method in METHODS:
             metrics = compute(group, method, alert_min)
             horizon_lines.append(_line(horizon, metrics))
             by_horizon[horizon][method] = _as_dict(metrics)
-        release[horizon] = meets_release(compute(group, "v1", alert_min))
+    decisive = [i for i in items if i.dataset in DECISION_DATASETS and i.row is not None]
+    release = {
+        name: meets_release(compute(group, "v1", alert_min))
+        for name, group in grouped(decisive, lambda i: f"{i.dataset} {horizon_label(i)}").items()
+    }
     release_text = " ; ".join(
-        f"{horizon} {'atteint' if ok else 'non atteint'}" for horizon, ok in release.items()
+        f"{name} {'atteint' if ok else 'non atteint'}" for name, ok in release.items()
     )
 
     basin_text, by_basin = _v1_table(
@@ -248,7 +263,8 @@ def truth_report(
             header,
             "Par horizon\n" + text_table(HEADERS, horizon_lines),
             f"Seuil MEP (V1 : détection >= {RELEASE_DETECTION * 100:.0f} %, annonces justes "
-            f">= {RELEASE_PRECISION * 100:.0f} %) : {release_text or 'aucune donnée'}",
+            f">= {RELEASE_PRECISION * 100:.0f} %, sur le jeu de test et le direct) : "
+            + (release_text or "aucune donnée du jeu de test ni du direct"),
             "Par bassin (V1)\n" + basin_text,
             "Par jeu (V1)\n" + dataset_text,
             f"Mers ratées par V1 ({len(missed_cases)})\n"

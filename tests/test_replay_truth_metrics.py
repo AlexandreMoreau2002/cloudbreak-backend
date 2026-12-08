@@ -2,6 +2,9 @@
 
 import sys
 from pathlib import Path
+from dataclasses import replace
+
+import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -108,8 +111,33 @@ def test_mers_ratees_et_fausses_alertes() -> None:
 def test_rapport() -> None:
     text, structured = truth_metrics.truth_report(items())
     assert "Vérité terrain : 6 créneaux" in text and "Seuil MEP" in text
-    assert "historique non atteint" in text
+    assert "aucune donnée du jeu de test ni du direct" in text
     assert "G1_vallee_sans_nuages_bas" in text
     assert structured["by_horizon"]["historique"]["v1"]["detected"] == 1
     assert structured["missed"][0]["gate"] == "G1_vallee_sans_nuages_bas"
-    assert structured["release"] == {"historique": False, "sans_prevision": False}
+    assert structured["release"] == {}
+
+
+def test_jointure_refuse_deux_previsions_pour_un_meme_horizon() -> None:
+    other = replace(row("2026-11-01"), model="icon_d2", variant="icon_d2")
+    with pytest.raises(ValueError, match="un modèle à la fois"):
+        truth_metrics.join([slot("2026-11-01", SEA)], [row("2026-11-01"), other], COORDS)
+
+
+def test_seuil_mep_lu_sur_le_test_et_le_direct_seulement() -> None:
+    slots = [slot("2026-11-01", SEA), slot("2026-01-10", SEA), slot("2026-12-10", SEA)]
+    rows = [
+        row("2026-11-01", "high", horizon=0),  # réglage : ne décide rien
+        row("2026-01-10", "low", horizon=0),  # test
+        row("2026-12-10", "high", horizon=1),  # direct
+    ]
+    text, structured = truth_metrics.truth_report(truth_metrics.join(slots, rows, COORDS))
+    assert structured["release"] == {"direct J+1": True, "test J+0": False}
+    assert "reglage" not in " ".join(structured["release"])
+    assert "test J+0 non atteint" in text and "direct J+1 atteint" in text
+
+
+def test_seuil_mep_sans_jeu_de_decision() -> None:
+    text, structured = truth_metrics.truth_report(items())
+    assert structured["release"] == {}
+    assert "aucune donnée du jeu de test ni du direct" in text

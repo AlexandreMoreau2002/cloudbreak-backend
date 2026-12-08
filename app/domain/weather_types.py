@@ -16,9 +16,20 @@ WeatherData — champs normalisés :
   pressure            : float  pression de surface en hPa
   cloud_cover_low     : float  couverture nuageuse basse en % (0-100)
   month               : int    mois de la prévision (1-12) — pour la saisonnalité
-  pressure_levels     : list   profil vertical complet (PressureLevelData)
+  pressure_levels     : list   profil vertical (PressureLevelData) des niveaux situés au-dessus
+                        du sol de la maille + 50 m (les niveaux souterrains sont écartés)
+  pressure_msl        : float | None  pression ramenée au niveau de la mer (hPa) — story 11.3,
+                        non consommée par le calcul avant la 11.4 (donc non critique)
+  cloud_cover         : float | None  couverture nuageuse totale en % — idem
+  dew_point_2m        : float | None  point de rosée 2 m (°C), formule de Magnus depuis
+                        temperature_2m et relative_humidity_2m — idem
 
-Aucune valeur par défaut : une donnée absente lève WeatherDataIncompleteError.
+Aucune valeur par défaut : une donnée critique absente lève WeatherDataIncompleteError.
+Les trois derniers champs valent None quand la donnée est absente : ils ne sont pas encore
+utilisés par le score et deviendront critiques avec la story 11.4.
+
+Zone (story 11.3) : get_forecast_area renvoie le sommet et un anneau de 8 points à 8 km, en un
+seul appel. Le service choisit la maille la plus basse comme « vallée » (domain/valley_profile).
 """
 
 from abc import ABC, abstractmethod
@@ -64,6 +75,53 @@ class WeatherData:
     cloud_cover_low: float
     month: int
     pressure_levels: list[PressureLevelData] = field(default_factory=list)
+    pressure_msl: float | None = None
+    cloud_cover: float | None = None
+    dew_point_2m: float | None = None
+
+
+@dataclass
+class AreaPoint:
+    """Une maille de la zone : coordonnées demandées et altitude DEM 90 m du point (m)."""
+
+    lat: float
+    lng: float
+    elevation_m: float
+
+
+@dataclass
+class ForecastArea:
+    """Une heure sur toute la zone, telle que le provider la renvoie.
+
+    `points` et `weather` sont parallèles ; l'indice 0 est le sommet, les suivants sont l'anneau
+    (du nord, puis tous les 45 degrés dans le sens horaire), sans les mailles dont l'altitude
+    manque. Une maille dont une donnée critique manque est une UnavailableWeather : elle
+    n'invalide pas les autres.
+    """
+
+    points: list[AreaPoint]
+    weather: list[WeatherData | UnavailableWeather]
+
+
+@dataclass
+class WeekForecastArea:
+    """Sept jours sur toute la zone, en un appel provider.
+
+    `cells[date][hour]` est parallèle à `points`, comme `ForecastArea.weather`.
+    """
+
+    points: list[AreaPoint]
+    cells: dict[str, dict[int, list[WeatherData | UnavailableWeather]]]
+
+
+@dataclass
+class ZoneForecast:
+    """Sommet et vallée (maille la plus basse de la zone) pour une heure : sortie du service."""
+
+    summit_point: AreaPoint
+    valley_point: AreaPoint
+    summit: WeatherData
+    valley: WeatherData
 
 
 class WeatherProvider(ABC):
@@ -97,3 +155,22 @@ class WeatherProvider(ABC):
 
         Une cellule dont une donnée critique manque est renvoyée en UnavailableWeather.
         """
+
+    @abstractmethod
+    async def get_forecast_area(
+        self, lat: float, lng: float, date: str, hour: int = 6
+    ) -> ForecastArea:
+        """Retourne une heure pour le sommet et l'anneau de 8 points à 8 km, en un seul appel.
+
+        Les mailles dont une donnée critique manque sont renvoyées en UnavailableWeather.
+        """
+
+    @abstractmethod
+    async def get_week_forecast_area(
+        self,
+        lat: float,
+        lng: float,
+        start_date: str,
+        hours: tuple[int, ...],
+    ) -> WeekForecastArea:
+        """Retourne les heures utiles de sept jours pour toute la zone, en un seul appel."""

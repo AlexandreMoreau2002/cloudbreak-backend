@@ -14,7 +14,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.domain.weather_types import UnavailableWeather, WeatherData
+from app.domain.weather_types import (
+    AreaPoint,
+    ForecastArea,
+    PressureLevelData,
+    UnavailableWeather,
+    WeatherData,
+    WeatherDataIncompleteError,
+    WeekForecastArea,
+    ZoneForecast,
+)
 from app.services.weather import WEEK_CACHE_TTL_DEGRADED, WeatherService
 
 
@@ -263,3 +272,284 @@ class TestStory111Cache:
 
         assert WEEK_CACHE_TTL_DEGRADED == 120
         assert mock_redis.setex.call_args.args[1] == 120
+
+
+# ── Story 11.3 : zone (sommet + anneau), vallée = maille la plus basse ────────
+
+SUMMIT_POINT = AreaPoint(lat=45.1476, lng=5.6395, elevation_m=1862.0)
+RING_ELEVATIONS = [511.0, 213.0, 228.0, 251.0, 508.0, 989.0, 1084.0, 1186.0]
+RING_POINTS = [
+    AreaPoint(lat=45.2 + i / 100, lng=5.6 + i / 100, elevation_m=e)
+    for i, e in enumerate(RING_ELEVATIONS)
+]
+AREA_POINTS = [SUMMIT_POINT, *RING_POINTS]
+VALLEY_INDEX = 2  # 213 m
+VALLEY_WEATHER = WeatherData(**{**asdict(SAMPLE_WEATHER), "cloud_cover_low": 100.0})
+
+
+def _area_weather(
+    overrides: dict[int, WeatherData | UnavailableWeather] | None = None,
+) -> list[WeatherData | UnavailableWeather]:
+    cells: list[WeatherData | UnavailableWeather] = [SAMPLE_WEATHER] * len(AREA_POINTS)
+    cells[VALLEY_INDEX] = VALLEY_WEATHER
+    for index, weather in (overrides or {}).items():
+        cells[index] = weather
+    return cells
+
+
+def _area_service(
+    mock_redis: MagicMock,
+    overrides: dict[int, WeatherData | UnavailableWeather] | None = None,
+) -> tuple[WeatherService, MagicMock]:
+    provider = MagicMock()
+    provider.get_forecast_area = AsyncMock(
+        return_value=ForecastArea(points=AREA_POINTS, weather=_area_weather(overrides))
+    )
+    week_cells = {
+        f"2026-10-{day:02d}": {hour: _area_weather(overrides) for hour in (6, 12)}
+        for day in range(12, 19)
+    }
+    provider.get_week_forecast_area = AsyncMock(
+        return_value=WeekForecastArea(points=AREA_POINTS, cells=week_cells)
+    )
+    return WeatherService(redis=mock_redis, provider=provider), provider
+
+
+class TestForecastAreaCache:
+    @pytest.mark.asyncio
+    async def test_retourne_le_sommet_et_la_vallee_la_plus_basse(
+        self, mock_redis: MagicMock
+    ) -> None:
+        service, provider = _area_service(mock_redis)
+
+        zone = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert isinstance(zone, ZoneForecast)
+        assert zone.summit_point == SUMMIT_POINT
+        assert zone.valley_point == AREA_POINTS[VALLEY_INDEX]
+        assert zone.summit == SAMPLE_WEATHER
+        assert zone.valley == VALLEY_WEATHER
+        provider.get_forecast_area.assert_awaited_once_with(
+            lat=45.1476, lng=5.6395, date="2026-10-15", hour=12
+        )
+
+    @pytest.mark.asyncio
+    async def test_cle_et_ttl(self, mock_redis: MagicMock) -> None:
+        service, _ = _area_service(mock_redis)
+
+        await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert mock_redis.get.call_args.args[0] == "weather:v2:area:45.1476:5.6395:2026-10-15:12"
+        assert mock_redis.setex.call_args.args[0] == "weather:v2:area:45.1476:5.6395:2026-10-15:12"
+        assert mock_redis.setex.call_args.args[1] == 1800
+
+    @pytest.mark.asyncio
+    async def test_cache_hit_saute_le_provider_et_restitue_la_zone(
+        self, mock_redis: MagicMock
+    ) -> None:
+        service, provider = _area_service(mock_redis)
+        first = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+        stored = mock_redis.setex.call_args.args[2]
+        mock_redis.get = AsyncMock(return_value=stored.encode())
+
+        second = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert second == first
+        provider.get_forecast_area.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_les_niveaux_de_pression_survivent_au_cache(self, mock_redis: MagicMock) -> None:
+        level = PressureLevelData(
+            pressure_hpa=950,
+            altitude_m=707,
+            temperature_c=0.8,
+            relative_humidity=99.0,
+            dew_point_spread=0.1,
+        )
+        valley = WeatherData(**{**asdict(VALLEY_WEATHER), "pressure_levels": [level]})
+        service, _ = _area_service(mock_redis, {VALLEY_INDEX: valley})
+        await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+        mock_redis.get = AsyncMock(return_value=mock_redis.setex.call_args.args[2].encode())
+
+        zone = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert zone.valley.pressure_levels == [level]
+
+    @pytest.mark.asyncio
+    async def test_entree_de_cache_illisible_est_un_miss(self, mock_redis: MagicMock) -> None:
+        service, provider = _area_service(mock_redis)
+        mock_redis.get = AsyncMock(return_value=b'{"summit_point": {"lat": 1}}')
+
+        zone = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert zone.valley == VALLEY_WEATHER
+        provider.get_forecast_area.assert_awaited_once()
+        mock_redis.setex.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_sommet_incomplet_leve_weather_data_incomplete_sans_cache(
+        self, mock_redis: MagicMock
+    ) -> None:
+        service, _ = _area_service(
+            mock_redis, {0: UnavailableWeather(missing_field="surface_pressure")}
+        )
+
+        with pytest.raises(WeatherDataIncompleteError) as error:
+            await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert error.value.field == "surface_pressure"
+        mock_redis.setex.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_vallee_incomplete_leve_weather_data_incomplete(
+        self, mock_redis: MagicMock
+    ) -> None:
+        service, _ = _area_service(
+            mock_redis, {VALLEY_INDEX: UnavailableWeather(missing_field="cloud_cover_low")}
+        )
+
+        with pytest.raises(WeatherDataIncompleteError) as error:
+            await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert error.value.field == "cloud_cover_low"
+        mock_redis.setex.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_maille_incomplete_hors_vallee_est_ignoree(self, mock_redis: MagicMock) -> None:
+        service, _ = _area_service(mock_redis, {5: UnavailableWeather(missing_field="time")})
+
+        zone = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert zone.valley == VALLEY_WEATHER
+
+    @pytest.mark.asyncio
+    async def test_sommet_plus_bas_que_l_anneau_est_sa_propre_vallee(
+        self, mock_redis: MagicMock
+    ) -> None:
+        low_summit = AreaPoint(lat=45.1, lng=5.6, elevation_m=100.0)
+        provider = MagicMock()
+        provider.get_forecast_area = AsyncMock(
+            return_value=ForecastArea(
+                points=[low_summit, *RING_POINTS], weather=[SAMPLE_WEATHER] * 9
+            )
+        )
+        service = WeatherService(redis=mock_redis, provider=provider)
+
+        zone = await service.get_forecast_area(45.1, 5.6, "2026-10-15", 6)
+
+        assert zone.valley_point == zone.summit_point == low_summit
+
+
+class TestWeekForecastAreaCache:
+    @pytest.mark.asyncio
+    async def test_semaine_une_vallee_pour_toutes_les_cellules(self, mock_redis: MagicMock) -> None:
+        service, provider = _area_service(mock_redis)
+
+        week = await service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 12))
+
+        assert sum(len(by_hour) for by_hour in week.values()) == 14
+        cell = week["2026-10-14"][12]
+        assert isinstance(cell, ZoneForecast)
+        assert cell.valley == VALLEY_WEATHER
+        assert cell.valley_point.elevation_m == 213.0
+        provider.get_week_forecast_area.assert_awaited_once_with(
+            lat=45.1476, lng=5.6395, start_date="2026-10-12", hours=(6, 12)
+        )
+
+    @pytest.mark.asyncio
+    async def test_cle_et_ttl_normal(self, mock_redis: MagicMock) -> None:
+        service, _ = _area_service(mock_redis)
+
+        await service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 12))
+
+        key = "weather:v2:area:week:45.1476:5.6395:2026-10-12"
+        assert mock_redis.get.call_args.args[0] == key
+        assert mock_redis.setex.call_args.args[0] == key
+        assert mock_redis.setex.call_args.args[1] == 1800
+
+    @pytest.mark.asyncio
+    async def test_cellule_sommet_ou_vallee_incomplete_est_indisponible_ttl_court(
+        self, mock_redis: MagicMock
+    ) -> None:
+        provider = MagicMock()
+        cells = {
+            "2026-10-12": {
+                6: _area_weather({0: UnavailableWeather(missing_field="wind_speed_10m")}),
+                8: _area_weather({VALLEY_INDEX: UnavailableWeather(missing_field="time")}),
+                10: _area_weather({4: UnavailableWeather(missing_field="time")}),
+                12: _area_weather(),
+            }
+        }
+        provider.get_week_forecast_area = AsyncMock(
+            return_value=WeekForecastArea(points=AREA_POINTS, cells=cells)
+        )
+        service = WeatherService(redis=mock_redis, provider=provider)
+
+        week = await service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 8, 10, 12))
+
+        day = week["2026-10-12"]
+        assert day[6] == UnavailableWeather(missing_field="wind_speed_10m")
+        assert day[8] == UnavailableWeather(missing_field="time")
+        assert isinstance(day[10], ZoneForecast)  # maille hors vallée ignorée
+        assert isinstance(day[12], ZoneForecast)
+        assert mock_redis.setex.call_args.args[1] == WEEK_CACHE_TTL_DEGRADED
+
+    @pytest.mark.asyncio
+    async def test_cache_hit_restitue_cellules_et_indisponibles(
+        self, mock_redis: MagicMock
+    ) -> None:
+        provider = MagicMock()
+        cells = {
+            "2026-10-12": {
+                6: _area_weather({0: UnavailableWeather(missing_field="wind_speed_10m")}),
+                12: _area_weather(),
+            }
+        }
+        provider.get_week_forecast_area = AsyncMock(
+            return_value=WeekForecastArea(points=AREA_POINTS, cells=cells)
+        )
+        service = WeatherService(redis=mock_redis, provider=provider)
+        first = await service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 12))
+        mock_redis.get = AsyncMock(return_value=mock_redis.setex.call_args.args[2].encode())
+
+        second = await service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 12))
+
+        assert second == first
+        provider.get_week_forecast_area.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_entree_de_cache_semaine_illisible_est_un_miss(
+        self, mock_redis: MagicMock
+    ) -> None:
+        service, provider = _area_service(mock_redis)
+        mock_redis.get = AsyncMock(return_value=b'{"2026-10-12": {"6": {"summit_point": 1}}}')
+
+        week = await service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 12))
+
+        assert isinstance(week["2026-10-12"][6], ZoneForecast)
+        provider.get_week_forecast_area.assert_awaited_once()
+
+
+class TestSummitCacheHardening:
+    @pytest.mark.asyncio
+    async def test_entree_sommet_sans_champs_11_3_est_un_miss(
+        self, service: WeatherService, mock_provider: MagicMock, mock_redis: MagicMock
+    ) -> None:
+        """Une entrée v2 écrite avant la 11.3 (niveaux non filtrés) n'est pas relue."""
+        legacy = {k: v for k, v in asdict(SAMPLE_WEATHER).items() if k != "pressure_msl"}
+        mock_redis.get = AsyncMock(return_value=json.dumps(legacy).encode())
+
+        await service.get_forecast(lat=45.83, lng=6.86, date="2026-10-15", hour=6)
+
+        mock_provider.get_forecast.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_entree_semaine_sans_champs_11_3_est_un_miss(
+        self, service: WeatherService, mock_provider: MagicMock, mock_redis: MagicMock
+    ) -> None:
+        legacy = {k: v for k, v in asdict(SAMPLE_WEATHER).items() if k != "cloud_cover"}
+        mock_redis.get = AsyncMock(return_value=json.dumps({"2026-10-12": {"6": legacy}}).encode())
+
+        await service.get_week_forecast(45.83, 6.86, "2026-10-12", WEEK_HOURS)
+
+        mock_provider.get_week_forecast.assert_awaited_once()

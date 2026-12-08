@@ -7,7 +7,11 @@ Les requêtes suivantes pour le même sommet/date/heure retournent le cache sans
 
 Clé Redis : weather:v2:{lat}:{lng}:{date}:{hour}  (semaine : weather:week:v2:{lat}:{lng}:{date})
 Le préfixe v2 (story 11.1) isole les anciennes entrées (sentinelle cloud_base=5000).
+Zone (story 11.3, sommet + anneau, vallée = maille la plus basse) :
+  weather:v2:area:{lat}:{lng}:{date}:{hour}  (semaine : weather:v2:area:week:{lat}:{lng}:{date})
+  Seule la zone réduite (sommet + vallée) est mise en cache, pas les 9 mailles.
 TTL       : 1 800 secondes (30 minutes) ; semaine avec une cellule indisponible : 120 s
+Une entrée de cache illisible ou d'une ancienne forme (champ absent) est traitée comme un miss.
 """
 
 import json
@@ -17,11 +21,16 @@ from dataclasses import asdict
 
 from redis.asyncio import Redis
 
+from app.domain.valley_profile import select_valley
 from app.domain.weather_types import (
+    AreaPoint,
+    ForecastArea,
     PressureLevelData,
     UnavailableWeather,
     WeatherData,
+    WeatherDataIncompleteError,
     WeatherProvider,
+    ZoneForecast,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,6 +56,9 @@ def _weather_data_from_dict(data: dict[str, Any]) -> WeatherData:
         cloud_cover_low=data["cloud_cover_low"],
         month=data["month"],
         pressure_levels=pressure_levels,
+        pressure_msl=data["pressure_msl"],
+        cloud_cover=data["cloud_cover"],
+        dew_point_2m=data["dew_point_2m"],
     )
 
 
@@ -55,6 +67,55 @@ def _weather_cell_from_dict(data: dict[str, Any]) -> WeatherData | UnavailableWe
     if "missing_field" in data:
         return UnavailableWeather(missing_field=data["missing_field"])
     return _weather_data_from_dict(data)
+
+
+def _zone_from_dict(data: dict[str, Any]) -> ZoneForecast:
+    """Désérialise une zone (sommet + vallée) depuis un dict JSON."""
+    return ZoneForecast(
+        summit_point=AreaPoint(**data["summit_point"]),
+        valley_point=AreaPoint(**data["valley_point"]),
+        summit=_weather_data_from_dict(data["summit"]),
+        valley=_weather_data_from_dict(data["valley"]),
+    )
+
+
+def _zone_cell_from_dict(data: dict[str, Any]) -> ZoneForecast | UnavailableWeather:
+    """Désérialise une cellule de zone de semaine : zone complète ou cellule indisponible."""
+    if "missing_field" in data:
+        return UnavailableWeather(missing_field=data["missing_field"])
+    return _zone_from_dict(data)
+
+
+def _zone_from_cells(
+    summit_point: AreaPoint,
+    valley_point: AreaPoint,
+    summit: WeatherData | UnavailableWeather,
+    valley: WeatherData | UnavailableWeather,
+) -> ZoneForecast | UnavailableWeather:
+    """Réduit une cellule de zone à sommet + vallée ; indisponible si l'un des deux l'est.
+
+    Les autres mailles de l'anneau n'entrent pas dans le score : leur absence est ignorée.
+    """
+    if isinstance(summit, UnavailableWeather):
+        return summit
+    if isinstance(valley, UnavailableWeather):
+        return valley
+    return ZoneForecast(
+        summit_point=summit_point, valley_point=valley_point, summit=summit, valley=valley
+    )
+
+
+def _valley_index(area_points: list[AreaPoint]) -> int:
+    index = select_valley(area_points)
+    logger.info(
+        "valley_selected",
+        extra={
+            "summit_elevation_m": area_points[0].elevation_m,
+            "valley_elevation_m": area_points[index].elevation_m,
+            "valley_index": index,
+        },
+    )
+    return index
 
 
 class WeatherService:
@@ -73,8 +134,13 @@ class WeatherService:
 
         cached = await self._redis.get(cache_key)
         if cached:
-            logger.info("weather_cache_hit", extra={"key": cache_key})
-            return _weather_data_from_dict(json.loads(cached))
+            try:
+                weather_hit = _weather_data_from_dict(json.loads(cached))
+            except (KeyError, TypeError, ValueError):
+                logger.warning("weather_cache_unreadable", extra={"key": cache_key})
+            else:
+                logger.info("weather_cache_hit", extra={"key": cache_key})
+                return weather_hit
 
         logger.info("weather_cache_miss", extra={"key": cache_key})
         weather = await self._provider.get_forecast(lat=lat, lng=lng, date=date, hour=hour)
@@ -93,14 +159,20 @@ class WeatherService:
         cache_key = f"weather:week:v2:{lat}:{lng}:{start_date}"
         cached = await self._redis.get(cache_key)
         if cached:
-            logger.info("weather_week_cache_hit", extra={"key": cache_key})
-            raw_week: dict[str, dict[str, dict[str, Any]]] = json.loads(cached)
-            return {
-                date: {
-                    int(hour): _weather_cell_from_dict(weather) for hour, weather in by_hour.items()
+            try:
+                raw_week: dict[str, dict[str, dict[str, Any]]] = json.loads(cached)
+                week_hit = {
+                    date: {
+                        int(hour): _weather_cell_from_dict(weather)
+                        for hour, weather in by_hour.items()
+                    }
+                    for date, by_hour in raw_week.items()
                 }
-                for date, by_hour in raw_week.items()
-            }
+            except (KeyError, TypeError, ValueError):
+                logger.warning("weather_week_cache_unreadable", extra={"key": cache_key})
+            else:
+                logger.info("weather_week_cache_hit", extra={"key": cache_key})
+                return week_hit
 
         logger.info("weather_week_cache_miss", extra={"key": cache_key})
         weather_week = await self._provider.get_week_forecast(
@@ -121,3 +193,85 @@ class WeatherService:
         ttl = WEEK_CACHE_TTL_DEGRADED if degraded else WEEK_CACHE_TTL
         await self._redis.setex(cache_key, ttl, json.dumps(serialized_week))
         return weather_week
+
+    async def get_forecast_area(
+        self, lat: float, lng: float, date: str, hour: int = 6
+    ) -> ZoneForecast:
+        """Sommet + vallée pour une heure (story 11.3), via un seul appel fournisseur.
+
+        La vallée est la maille la plus basse de la zone. Si le sommet ou la vallée est
+        incomplet : WeatherDataIncompleteError (jamais de valeur par défaut). Une maille
+        de l'anneau incomplète hors vallée est ignorée.
+        """
+        cache_key = f"weather:v2:area:{lat}:{lng}:{date}:{hour}"
+        cached = await self._redis.get(cache_key)
+        if cached:
+            try:
+                zone_hit = _zone_from_dict(json.loads(cached))
+            except (KeyError, TypeError, ValueError):
+                logger.warning("weather_area_cache_unreadable", extra={"key": cache_key})
+            else:
+                logger.info("weather_area_cache_hit", extra={"key": cache_key})
+                return zone_hit
+
+        logger.info("weather_area_cache_miss", extra={"key": cache_key})
+        area: ForecastArea = await self._provider.get_forecast_area(
+            lat=lat, lng=lng, date=date, hour=hour
+        )
+        index = _valley_index(area.points)
+        cell = _zone_from_cells(
+            area.points[0], area.points[index], area.weather[0], area.weather[index]
+        )
+        if isinstance(cell, UnavailableWeather):
+            raise WeatherDataIncompleteError(cell.missing_field)
+
+        await self._redis.setex(cache_key, CACHE_TTL, json.dumps(asdict(cell)))
+        return cell
+
+    async def get_week_forecast_area(
+        self,
+        lat: float,
+        lng: float,
+        start_date: str,
+        hours: tuple[int, ...],
+    ) -> dict[str, dict[int, ZoneForecast | UnavailableWeather]]:
+        """Semaine utile en zone (sommet + vallée), une vallée unique pour toutes les cellules."""
+        cache_key = f"weather:v2:area:week:{lat}:{lng}:{start_date}"
+        cached = await self._redis.get(cache_key)
+        if cached:
+            try:
+                raw_week: dict[str, dict[str, dict[str, Any]]] = json.loads(cached)
+                week_hit = {
+                    date: {int(hour): _zone_cell_from_dict(cell) for hour, cell in by_hour.items()}
+                    for date, by_hour in raw_week.items()
+                }
+            except (KeyError, TypeError, ValueError):
+                logger.warning("weather_area_week_cache_unreadable", extra={"key": cache_key})
+            else:
+                logger.info("weather_area_week_cache_hit", extra={"key": cache_key})
+                return week_hit
+
+        logger.info("weather_area_week_cache_miss", extra={"key": cache_key})
+        area = await self._provider.get_week_forecast_area(
+            lat=lat, lng=lng, start_date=start_date, hours=hours
+        )
+        index = _valley_index(area.points)
+        week: dict[str, dict[int, ZoneForecast | UnavailableWeather]] = {
+            date: {
+                hour: _zone_from_cells(area.points[0], area.points[index], cells[0], cells[index])
+                for hour, cells in by_hour.items()
+            }
+            for date, by_hour in area.cells.items()
+        }
+        degraded = any(
+            isinstance(cell, UnavailableWeather)
+            for by_hour in week.values()
+            for cell in by_hour.values()
+        )
+        ttl = WEEK_CACHE_TTL_DEGRADED if degraded else WEEK_CACHE_TTL
+        serialized = {
+            date: {str(hour): asdict(cell) for hour, cell in by_hour.items()}
+            for date, by_hour in week.items()
+        }
+        await self._redis.setex(cache_key, ttl, json.dumps(serialized))
+        return week

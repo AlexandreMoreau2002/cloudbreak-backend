@@ -23,7 +23,7 @@ from app.core.dependencies import get_current_user, get_redis
 from app.services.weather_providers.open_meteo import OpenMeteoProvider
 
 MOCK_USER = {"id": "user-123", "email": "alex@test.com"}
-FIXTURE = Path(__file__).parents[1] / "fixtures" / "moucherotte_2026-12-06.json"
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "open_meteo_2026-12-06_moucherotte.json"
 WEEK_START = datetime.now(UTC).date()
 
 PEAK = MagicMock()
@@ -47,9 +47,15 @@ def _week_hourly() -> dict:
         "surface_pressure": [1018.0] * size,
         "temperature_2m": [4.0] * size,
         "cloud_cover_low": [80.0] * size,
+        "cloud_cover": [85.0] * size,
+        "pressure_msl": [1030.0] * size,
     }
     for pressure, temp, geo in (
+        (1000, 8.0, 100),
+        (975, 7.0, 330),
+        (950, 6.0, 560),
         (925, 5.0, 800),
+        (900, 7.0, 1130),
         (850, 9.0, 1500),
         (800, 6.0, 1950),
         (700, 1.0, 3000),
@@ -57,14 +63,13 @@ def _week_hourly() -> dict:
         hourly[f"temperature_{pressure}hPa"] = [temp] * size
         hourly[f"relative_humidity_{pressure}hPa"] = [92.0 if pressure == 925 else 50.0] * size
         hourly[f"geopotential_height_{pressure}hPa"] = [float(geo)] * size
-        hourly[f"dew_point_{pressure}hPa"] = [temp - (1.0 if pressure == 925 else 8.0)] * size
     return hourly
 
 
-def _service_for(hourly: dict) -> WeatherService:
+def _service_for(hourly: dict, elevation: float = 600.0) -> WeatherService:
     response = MagicMock()
     response.raise_for_status = MagicMock()
-    response.json.return_value = {"hourly": hourly}
+    response.json.return_value = {"hourly": hourly, "elevation": elevation}
     client = AsyncMock()
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=False)
@@ -164,17 +169,8 @@ async def test_single_score_with_missing_critical_field_returns_503(api_context:
 @pytest.mark.asyncio
 async def test_moucherotte_6_december_is_still_zero_but_clear_sky(api_context: AsyncMock) -> None:
     raw = json.loads(FIXTURE.read_text())
-    forecast = next(
-        f for f in raw["forecasts"] if f["site"] == "sommet" and "exact" in f["request_type"]
-    )
-    hourly = forecast["hourly"]
-    hour_index = hourly["time"].index("2026-12-06T12:00")
-    # le provider indexe par heure : on reconstruit un payload à partir de minuit
-    padded = {
-        key: ([values[0]] * hour_index + values) for key, values in hourly.items() if key != "time"
-    }
-    padded["time"] = [f"2026-12-06T{h:02d}:00" for h in range(hour_index)] + hourly["time"]
-    service = _service_for(padded)
+    summit = raw["response"][0]  # le sommet : une maille à 1 862 m, journée du 6/12 complète
+    service = _service_for(summit["hourly"], elevation=summit["elevation"])
 
     with patch("app.api.v1.endpoints.score.weather_service", service):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

@@ -118,6 +118,22 @@ make typecheck    # mypy uniquement
 make test         # pytest --cov uniquement
 ```
 
+### Banc du score contre la réalité (story 12.0)
+
+```bash
+source .venv/bin/activate
+export PYTHONPATH=.:scripts
+python scripts/fetch_truth.py --start 2026-10-01 --end 2026-12-07           # observations
+python scripts/capture_open_meteo.py --peak moucherotte la-dole \
+    --start 2026-10-01 --end 2026-12-07 --output-dir data/bench/captures   # 70 s entre appels
+python scripts/capture_forecast.py --peak moucherotte la-dole              # prévision du jour
+python scripts/replay_score.py truth-check                                  # vérité vs webcam
+python scripts/replay_score.py truth --datasets reglage validation          # chiffres
+```
+
+Détail : `docs/story-12-0-banc-verite.md`. Le jeu de test (2026-01-01 → 2026-03-31) ne se joue
+qu'avec `--final --version …` et chaque passage est tracé.
+
 ## Structure
 
 ```
@@ -131,7 +147,7 @@ app/
 ├── services/           # Intégrations I/O (cache Redis, providers HTTP)
 └── main.py             # Point d'entrée FastAPI
 alembic/                # Migrations DB
-scripts/                # Outils dev (generate_peaks.py, enrich_region.py)
+scripts/                # Outils dev (generate_peaks.py, enrich_region.py) et banc du score (replay_score.py, replay/)
 tests/                  # Tests unitaires
 tests/features/         # Tests de feature (flux HTTP complets)
 docs/                   # Documentation par feature

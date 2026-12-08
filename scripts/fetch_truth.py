@@ -10,11 +10,16 @@ Trois sources publiques, sans clé :
 - stations Météo-France : fichier horaire du département (toutes ses stations, 2025-2026) ;
 - stations MeteoSwiss : SwissMetNet horaire, années passées (historical) et en cours (recent).
 
-Un fichier déjà présent n'est pas retéléchargé, sauf s'il est encore « vivant » (période qui
-touche hier ou aujourd'hui) ou avec --refresh. Pause de 5 s entre deux téléchargements.
+Un fichier déjà présent n'est sauté que s'il a été écrit après `complete_after`, l'instant où sa
+période est close et publiée (fin de période plus délai de publication) ; sinon il est
+retéléchargé, tout comme avec --refresh. Une période encore ouverte est donc retéléchargée à
+chaque passage. Le début du contenu est vérifié (`header`) avant toute écriture, et un `.csv.gz`
+est toujours écrit compressé. Pause de 5 s entre deux téléchargements.
 """
 
+import io
 import sys
+import gzip
 import time
 import logging
 import argparse
@@ -22,7 +27,7 @@ from typing import Any
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from collections.abc import Callable, Sequence
 
 import httpx
@@ -42,6 +47,13 @@ METEOSWISS_URL = (
 METEOSWISS_HISTORICAL = "historical_2020-2029"
 METEOSWISS_RECENT = "recent"
 PAUSE_SECONDS = 5
+IEM_DELAY = timedelta(hours=2)  # délai de mise à disposition des METAR d'un mois clos
+PUBLICATION_DELAY = timedelta(days=1)  # délai de publication Météo-France et MeteoSwiss
+GZIP_MAGIC = b"\x1f\x8b"
+UTF8_BOM = b"\xef\xbb\xbf"
+METAR_HEADER = b"station,"
+METEOFRANCE_HEADER = b"NUM_POSTE;"
+METEOSWISS_HEADER = b"station_abbr;"
 PARIS = ZoneInfo("Europe/Paris")
 METAR_DATA = ["metar", "tmpf", "dwpf", "relh"]
 METAR_DATA += [f"sky{kind}{index}" for index in range(1, 5) for kind in ("c", "l")]
@@ -51,16 +63,21 @@ METAR_DATA += [f"sky{kind}{index}" for index in range(1, 5) for kind in ("c", "l
 class Download:
     url: str
     path: Path
-    living: bool  # période pas encore close : retéléchargé à chaque passage
+    complete_after: datetime  # un fichier écrit avant cet instant (UTC) est retéléchargé
+    header: bytes  # début attendu du contenu (décompressé pour un .gz)
     params: tuple[tuple[str, str], ...] = ()
+
+
+def _midnight(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, tzinfo=UTC)
 
 
 def _next_month(day: date) -> date:
     return (day.replace(day=1) + timedelta(days=32)).replace(day=1)
 
 
-def _recent(end: date, today: date) -> bool:
-    return end >= today - timedelta(days=1)
+def _after_end(end: date) -> datetime:
+    return _midnight(end + timedelta(days=1)) + PUBLICATION_DELAY
 
 
 def metar_downloads(
@@ -85,7 +102,8 @@ def metar_downloads(
             ("report_type", "4"),
         )
         path = truth_dir / "metar" / f"{icao}_{month:%Y-%m}.csv"
-        downloads.append(Download(IEM_URL, path, following >= today, params))
+        complete_after = _midnight(min(following, end + timedelta(days=1))) + IEM_DELAY
+        downloads.append(Download(IEM_URL, path, complete_after, METAR_HEADER, params))
         month = following
     return downloads
 
@@ -97,19 +115,23 @@ def station_downloads(
     if station.source == METEOFRANCE:
         name = f"H_{station.department}_{METEOFRANCE_PERIOD}.csv.gz"
         url = METEOFRANCE_URL.format(department=station.department, period=METEOFRANCE_PERIOD)
-        return [Download(url, truth_dir / "meteofrance" / name, _recent(end, today))]
+        path = truth_dir / "meteofrance" / name
+        return [Download(url, path, _after_end(end), METEOFRANCE_HEADER)]
+    year_start = date(today.year, 1, 1)
     periods = []
     if start.year < today.year:
-        periods.append((METEOSWISS_HISTORICAL, False))
+        closed = _midnight(min(end + timedelta(days=1), year_start)) + PUBLICATION_DELAY
+        periods.append((METEOSWISS_HISTORICAL, closed))
     if end.year >= today.year:
-        periods.append((METEOSWISS_RECENT, _recent(end, today)))
+        periods.append((METEOSWISS_RECENT, _after_end(end)))
     return [
         Download(
             METEOSWISS_URL.format(abbr=station.id, period=period),
             truth_dir / "meteoswiss" / f"ogd-smn_{station.id}_h_{period}.csv",
-            living,
+            complete_after,
+            METEOSWISS_HEADER,
         )
-        for period, living in periods
+        for period, complete_after in periods
     ]
 
 
@@ -127,6 +149,20 @@ def plan_downloads(
     return list(unique.values())
 
 
+def _is_fresh(download: Download) -> bool:
+    written = datetime.fromtimestamp(download.path.stat().st_mtime, UTC)
+    return written >= download.complete_after
+
+
+def _check_content(download: Download, content: bytes) -> None:
+    if download.path.name.endswith(".gz") and content.startswith(GZIP_MAGIC):
+        head = gzip.GzipFile(fileobj=io.BytesIO(content)).read(64)
+    else:
+        head = content[:64]
+    if not head.removeprefix(UTF8_BOM).startswith(download.header):
+        raise ValueError(f"contenu inattendu pour {download.url} : {content[:80]!r}")
+
+
 def fetch(
     downloads: Sequence[Download],
     refresh: bool,
@@ -136,7 +172,7 @@ def fetch(
     """(téléchargés, ignorés) ; écriture atomique via un fichier `.part`."""
     fetched = skipped = 0
     for download in downloads:
-        if download.path.exists() and not (refresh or download.living):
+        if download.path.exists() and not refresh and _is_fresh(download):
             skipped += 1
             continue
         if fetched:
@@ -144,9 +180,13 @@ def fetch(
         params = list(download.params) or None
         response = get(download.url, params=params, timeout=120.0, follow_redirects=True)
         response.raise_for_status()
+        content = response.content
+        _check_content(download, content)
+        if download.path.name.endswith(".gz") and not content.startswith(GZIP_MAGIC):
+            content = gzip.compress(content)
         download.path.parent.mkdir(parents=True, exist_ok=True)
         partial = download.path.with_name(download.path.name + ".part")
-        partial.write_bytes(response.content)
+        partial.write_bytes(content)
         partial.replace(download.path)
         fetched += 1
     return fetched, skipped

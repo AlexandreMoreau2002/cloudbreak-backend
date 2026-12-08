@@ -5,7 +5,7 @@ Vrai OpenMeteoProvider (httpx mocké) + vrai WeatherService (Redis factice) + vr
   - /score/week : une heure sans cloud_cover_low => 200, une seule cellule indisponible,
     les 62 autres calculées, aucune ligne predictions pour la cellule indisponible.
   - /score : donnée critique manquante => 503 WEATHER_UNAVAILABLE.
-  - Le 6/12 au Moucherotte : toujours 0 / none, mais code none.clear_sky.
+  - Le 6/12 au Moucherotte : 95 / high, la couche de vallée est lue (story 11.4).
 """
 
 import json
@@ -67,9 +67,16 @@ def _week_hourly() -> dict:
 
 
 def _service_for(hourly: dict, elevation: float = 600.0) -> WeatherService:
+    """Même prévision sur les 9 mailles de la zone (le sommet, puis l'anneau à `elevation`)."""
+    cells = [{"hourly": hourly, "elevation": 1862.0}]
+    cells += [{"hourly": hourly, "elevation": elevation} for _ in range(8)]
+    return _service_for_cells(cells)
+
+
+def _service_for_cells(cells: list[dict]) -> WeatherService:
     response = MagicMock()
     response.raise_for_status = MagicMock()
-    response.json.return_value = {"hourly": hourly, "elevation": elevation}
+    response.json.return_value = cells
     client = AsyncMock()
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=False)
@@ -167,10 +174,16 @@ async def test_single_score_with_missing_critical_field_returns_503(api_context:
 
 
 @pytest.mark.asyncio
-async def test_moucherotte_6_december_is_still_zero_but_clear_sky(api_context: AsyncMock) -> None:
+async def test_moucherotte_6_december_is_high_since_the_summit_emerges(
+    api_context: AsyncMock,
+) -> None:
+    """Story 11.4 : le 6/12 à 12 h (mer de nuage confirmée) vaut désormais 95 / high.
+
+    Avant la 11.4 le score lisait le sommet seul et valait 0 / none.clear_sky ; la couche de
+    vallée (294 à 925 m) est maintenant lue sur la maille la plus basse de la zone.
+    """
     raw = json.loads(FIXTURE.read_text())
-    summit = raw["response"][0]  # le sommet : une maille à 1 862 m, journée du 6/12 complète
-    service = _service_for(summit["hourly"], elevation=summit["elevation"])
+    service = _service_for_cells(raw["response"])
 
     with patch("app.api.v1.endpoints.score.weather_service", service):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -180,7 +193,8 @@ async def test_moucherotte_6_december_is_still_zero_but_clear_sky(api_context: A
 
     body = response.json()
     assert response.status_code == 200
-    assert body["score"] == 0
-    assert body["verdict"] == "none"
-    assert body["cloud_base"] is None
-    assert body["context_code"] == "score.context.none.clear_sky"
+    assert body["score"] == 95
+    assert body["verdict"] == "high"
+    assert body["context_code"] == "score.context.high.summit_emerges"
+    assert body["context_params"] == {"layer_top_m": 925, "margin_m": 976}
+    assert body["conditions"]["layer_top_m"] == 925

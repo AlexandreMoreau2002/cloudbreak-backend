@@ -86,10 +86,26 @@ Authorization: Bearer {{jwt}}
 #   tests/features/test_feature_score_incomplete_weather_flow.py
 
 ###
-# ✅ 11.1 — Ciel dégagé (nuages bas < 45 %, aucun niveau saturé) :
-# score 0 / verdict "none", reason_code "score.context.none.clear_sky",
-# conditions.cloud_base_m = null, "available": true
-GET {{baseUrl}}/api/v1/score?peak_id=0728f7c7-a0c9-5fb0-b87d-d9edc8696840&date=2026-12-06&hour=8
+# ✅ 11.1 / 11.4 — Ciel dégagé en vallée (nuages bas < 45 %) :
+# score 0 / verdict "none", context_code "score.context.none.clear_sky",
+# conditions.cloud_base_m = null, conditions.layer_top_m = null, "available": true
+# (depuis la 11.4 le ciel est lu en VALLÉE : la même date peut être "high" si une couche de
+#  vallée existe, voir ci-dessous). À rejouer sur une date dont la vallée est dégagée.
+GET {{baseUrl}}/api/v1/score?peak_id=0728f7c7-a0c9-5fb0-b87d-d9edc8696840&date=2026-12-08&hour=12
+Authorization: Bearer {{jwt}}
+
+###
+# ✅ 11.4 — Le sommet émerge au-dessus d'une couche de vallée :
+# verdict "high", context_code "score.context.high.summit_emerges",
+# context_params {"layer_top_m": <haut de couche>, "margin_m": <sommet - haut de couche>},
+# conditions.cloud_base_m = base de la couche, conditions.layer_top_m = haut de la couche,
+# conditions.valley_inversion_c = T(850 hPa) - T(2 m en vallée), cloud_layer_viz = profil de la
+# VALLÉE (la maille la plus basse de la zone, pas celui du sommet).
+# Autres codes 11.4 : "score.context.none.overcast_summit" (couche absente, ouverte vers le haut
+# ou sommet pris), "score.context.medium.ground_fog" (brouillard au sol, épaisseur inconnue),
+# "score.context.low.no_inversion" (pas d'inversion de vallée).
+# Rejeu du 6 décembre 2026 à 12 h au Moucherotte : score 95, haut 925 m, marge 976 m.
+GET {{baseUrl}}/api/v1/score?peak_id=0728f7c7-a0c9-5fb0-b87d-d9edc8696840&date=2026-12-06&hour=12
 Authorization: Bearer {{jwt}}
 
 ###

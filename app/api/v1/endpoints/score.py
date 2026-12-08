@@ -9,8 +9,8 @@ Paramètres :
 Flux :
   1. JWT validé par get_current_user (dependency)
   2. Sommet récupéré en DB
-  3. Données météo récupérées via WeatherService (cache Redis + provider)
-  4. Score calculé par calculate_score()
+  3. Zone météo (sommet + vallée) via WeatherService (cache Redis + provider)
+  4. Score calculé par calculate_score(sommet, vallée) : la couche basse est lue en vallée
   5. Réponse retournée directement (pas de wrapper)
 
 Erreurs :
@@ -40,7 +40,8 @@ from app.services.analytics import track
 from app.core.errors import ApiError, ErrorCode
 from app.services.weather import WeatherService
 from app.models.prediction import Prediction
-from app.domain.weather_types import UnavailableWeather, WeatherData
+from app.domain.score_components import inversion_absent
+from app.domain.weather_types import UnavailableWeather, WeatherData, ZoneForecast
 from app.core.dependencies import check_quota, get_current_user, get_redis
 from app.services.rate_limit import RateLimitExceededException, RateLimitService
 from app.services.weather_providers.open_meteo import OpenMeteoProvider
@@ -77,7 +78,7 @@ def _optional_region(value: object) -> str | None:
 
 def _build_score_response(
     result: ScoreResult,
-    weather: WeatherData,
+    valley: WeatherData,
     peak: Peak,
     presentation: ScorePresentation,
     prediction_id: str,
@@ -104,12 +105,16 @@ def _build_score_response(
             inversion_score=cond["inversion_score"],
             pressure_score=cond["pressure_score"],
             cloud_base_m=result["cloud_base"],
-            humidity_pct=float(weather.humidity),
-            wind_speed_kmh=float(weather.wind_speed),
-            inversion_delta_c=float(weather.temperature_850hpa - weather.temperature_925hpa),
-            inversion_detected=bool(weather.temperature_850hpa > weather.temperature_925hpa),
-            pressure_hpa=float(weather.pressure),
-            cloud_cover_low_pct=float(weather.cloud_cover_low),
+            layer_top_m=result["layer_top"],
+            humidity_pct=float(valley.humidity),
+            wind_speed_kmh=float(valley.wind_speed),
+            inversion_delta_c=float(result["inversion_delta_c"] or 0.0),
+            inversion_detected=not inversion_absent(
+                result["inversion_delta_c"], result["valley_inversion_c"]
+            ),
+            valley_inversion_c=float(result["valley_inversion_c"]),
+            pressure_hpa=float(valley.pressure_msl),
+            cloud_cover_low_pct=float(valley.cloud_cover_low),
         ),
         cloud_layer_viz=ScoreCloudLayerVizSchema(
             summit_altitude=int(peak.altitude),
@@ -122,7 +127,7 @@ def _build_score_response(
                     relative_humidity=level.relative_humidity,
                     dew_point_spread=level.dew_point_spread,
                 )
-                for level in weather.pressure_levels
+                for level in valley.pressure_levels
             ],
         ),
         peak_name=str(peak.name),
@@ -186,7 +191,7 @@ async def get_score(
         )
 
     try:
-        weather = await weather_service.get_forecast(
+        zone = await weather_service.get_forecast_area(
             lat=float(peak.lat), lng=float(peak.lng), date=date, hour=hour
         )
     except Exception as exc:
@@ -199,10 +204,10 @@ async def get_score(
             detail={"detail": "Données météo indisponibles", "code": ErrorCode.WEATHER_UNAVAILABLE},
         ) from exc
 
-    result = calculate_score(weather, peak_altitude=int(peak.altitude))
+    result = calculate_score(zone.summit, zone.valley, peak_altitude=int(peak.altitude))
     presentation = build_score_presentation(
         result=result,
-        weather=weather,
+        valley=zone.valley,
         date=date,
         lat=float(peak.lat),
         lng=float(peak.lng),
@@ -251,7 +256,7 @@ async def get_score(
 
     return _build_score_response(
         result=result,
-        weather=weather,
+        valley=zone.valley,
         peak=peak,
         presentation=presentation,
         prediction_id=prediction_id,
@@ -289,13 +294,13 @@ async def get_score_week(
         db=db,
     )
     try:
-        weather_week = await weather_service.get_week_forecast(
+        weather_week = await weather_service.get_week_forecast_area(
             lat=float(peak.lat),
             lng=float(peak.lng),
             start_date=start_date_iso,
             hours=WEEK_HOURS,
         )
-        weather_cells: dict[tuple[str, int], WeatherData | UnavailableWeather] = {
+        weather_cells: dict[tuple[str, int], ZoneForecast | UnavailableWeather] = {
             (forecast_date, hour): weather_week[forecast_date][hour]
             for forecast_date in week_dates
             for hour in WEEK_HOURS
@@ -316,18 +321,20 @@ async def get_score_week(
     for forecast_date in week_dates:
         responses[forecast_date] = {}
         for hour in WEEK_HOURS:
-            weather = weather_cells[(forecast_date, hour)]
-            if isinstance(weather, UnavailableWeather):
+            zone_cell = weather_cells[(forecast_date, hour)]
+            if isinstance(zone_cell, UnavailableWeather):
                 # Donnée critique absente : ni score, ni verdict, ni ligne predictions.
                 unavailable_count += 1
                 responses[forecast_date][hour] = UnavailableScoreCell(
-                    missing_field=weather.missing_field
+                    missing_field=zone_cell.missing_field
                 )
                 continue
-            result = calculate_score(weather, peak_altitude=int(peak.altitude))
+            result = calculate_score(
+                zone_cell.summit, zone_cell.valley, peak_altitude=int(peak.altitude)
+            )
             presentation = build_score_presentation(
                 result=result,
-                weather=weather,
+                valley=zone_cell.valley,
                 date=forecast_date,
                 lat=float(peak.lat),
                 lng=float(peak.lng),
@@ -350,7 +357,7 @@ async def get_score_week(
             )
             responses[forecast_date][hour] = _build_score_response(
                 result=result,
-                weather=weather,
+                valley=zone_cell.valley,
                 peak=peak,
                 presentation=presentation,
                 prediction_id=prediction_id_string,

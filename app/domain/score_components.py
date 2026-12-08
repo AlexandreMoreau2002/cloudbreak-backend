@@ -3,11 +3,15 @@ Composantes individuelles du score mer de nuage.
 
 Chaque fonction calcule un sous-score normalisé entre 0.0 et 1.0.
 Ces composantes sont combinées par calculate_score() dans score.py.
+
+Story 11.4 : la « base » de la composante cloud_base est le HAUT de la couche basse de la vallée
+(altitude à partir de laquelle le sommet est au-dessus des nuages) ; humidité, vent et pression
+sont lus en vallée (domain/cloud_layer.py pour la couche).
 """
 
 from typing import TypedDict
 
-from app.domain.weather_types import WeatherData
+from app.domain.cloud_layer import EMERGENCE_MARGIN_M, SUMMIT_CLOUD_COVER_MAX
 
 # ── Paramètres de l'algorithme ────────────────────────────────────────────────
 
@@ -35,6 +39,11 @@ WIND_MAX = 30.0  # km/h — au-delà le vent disperse les nuages
 #   Si positif → inversion (air plus chaud en altitude) → favorable
 INVERSION_STRONG = 5.0  # °C de delta → inversion marquée → score max
 INVERSION_ABSENT = -3.0  # °C de delta → gradient normal → score nul
+# D7 : indicateur d'inversion de vallée = T(850 hPa) - T(2 m en vallée). Au-delà de
+# VALLEY_INVERSION_BOOST_ABOVE, il peut renforcer la composante ; à VALLEY_INVERSION_CAP_AT
+# ou en dessous (pas d'inversion en vallée), il plafonne le score.
+VALLEY_INVERSION_BOOST_ABOVE = 3.0  # °C
+VALLEY_INVERSION_CAP_AT = 0.0  # °C
 
 # pressure_score :
 #   Pression élevée = anticyclone = favorable
@@ -49,7 +58,7 @@ WEIGHT_INVERSION = 0.20
 WEIGHT_PRESSURE = 0.10
 
 HIGH_MIN_LOW_CLOUD_COVER = 55.0
-HIGH_MIN_MARGIN_BELOW_SUMMIT = 150
+HIGH_MIN_MARGIN_BELOW_SUMMIT = EMERGENCE_MARGIN_M  # D4 : une seule marge pour cap et verdict
 NO_INVERSION_SCORE_FACTOR = 0.55
 HIGH_CLOUD_BASE_SCORE_FACTOR = 0.78
 LOW_CLOUD_COVER_SCORE_FACTOR = 0.82
@@ -58,6 +67,8 @@ NO_INVERSION_SCORE_CAP = 39
 HIGH_CLOUD_BASE_SCORE_CAP = 55
 LOW_CLOUD_COVER_SCORE_CAP = 55
 STRONG_WIND_SCORE_CAP = 39
+# D1 : sommet pris dans le nuage (nuages bas au sommet >= seuil d'émergence) = chance faible.
+SUMMIT_IN_CLOUD_SCORE_CAP = 39
 
 
 # ── Types ─────────────────────────────────────────────────────────────────────
@@ -119,17 +130,18 @@ def _wind_component(wind_speed: float) -> float:
     return 1.0 - (wind_speed - WIND_MIN) / (WIND_MAX - WIND_MIN)
 
 
-def _inversion_component(temp_925: float, temp_850: float) -> float:
-    """
-    Composante inversion thermique (poids 0.20).
+def _inversion_component_from_delta(delta: float) -> float:
+    """Composante inversion (poids 0.20) pour un écart de température en °C.
 
-    Comparaison T(850hPa) vs T(925hPa) — niveaux de pression standard.
-    delta = T(850hPa) - T(925hPa)
     - delta positif fort (INVERSION_STRONG) → inversion marquée → score 1.0
     - delta négatif (INVERSION_ABSENT) → gradient normal → score 0.0
     """
-    delta = temp_850 - temp_925
     return max(0.0, min(1.0, (delta - INVERSION_ABSENT) / (INVERSION_STRONG - INVERSION_ABSENT)))
+
+
+def _inversion_component(temp_925: float, temp_850: float) -> float:
+    """Composante inversion depuis T(925 hPa) et T(850 hPa) (delta = T850 - T925)."""
+    return _inversion_component_from_delta(temp_850 - temp_925)
 
 
 def _pressure_component(pressure: float) -> float:
@@ -152,31 +164,57 @@ def _zero_conditions() -> ScoreConditions:
     )
 
 
-def _apply_score_caps(raw_score: int, weather: WeatherData, peak_altitude: int) -> int:
-    """Plafonne les faux positifs évidents avant de dériver le verdict."""
+def inversion_absent(inversion_delta_c: float | None, valley_inversion_c: float) -> bool:
+    """Pas d'inversion exploitable : au-dessus de la couche ou en vallée (absente ou <= 0)."""
+    return (
+        inversion_delta_c is None
+        or inversion_delta_c <= 0.0
+        or valley_inversion_c <= VALLEY_INVERSION_CAP_AT
+    )
+
+
+def _apply_score_caps(
+    raw_score: int,
+    *,
+    inversion_absent: bool,
+    layer_top: int | None,
+    cloud_cover_low: float,
+    wind_speed: float,
+    peak_altitude: int,
+    summit_cloud_cover_low: float,
+) -> int:
+    """Plafonne les faux positifs évidents avant de dériver le verdict.
+
+    inversion_absent : pas d'inversion au-dessus de la couche, ou pas d'inversion de vallée
+    layer_top        : haut de la couche basse (None = inconnu : le plafond de proximité ne
+                       s'applique pas, le brouillard au sol est borné par ailleurs)
+    cloud_cover_low  : nuages bas en vallée ; wind_speed : vent en vallée
+    summit_cloud_cover_low : nuages bas au sommet ; au-delà du seuil d'émergence, le sommet
+                       est dans le nuage (D1) et le score ne dépasse pas « low »
+    """
     capped_score = raw_score
 
-    if weather.temperature_850hpa <= weather.temperature_925hpa:
+    if inversion_absent:
         capped_score = min(
             capped_score,
             min(NO_INVERSION_SCORE_CAP, int(round(raw_score * NO_INVERSION_SCORE_FACTOR))),
         )
-    if weather.cloud_base is not None and weather.cloud_base > (
-        peak_altitude - HIGH_MIN_MARGIN_BELOW_SUMMIT
-    ):
+    if layer_top is not None and layer_top > (peak_altitude - HIGH_MIN_MARGIN_BELOW_SUMMIT):
         capped_score = min(
             capped_score,
             min(HIGH_CLOUD_BASE_SCORE_CAP, int(round(raw_score * HIGH_CLOUD_BASE_SCORE_FACTOR))),
         )
-    if weather.cloud_cover_low < HIGH_MIN_LOW_CLOUD_COVER:
+    if cloud_cover_low < HIGH_MIN_LOW_CLOUD_COVER:
         capped_score = min(
             capped_score,
             min(LOW_CLOUD_COVER_SCORE_CAP, int(round(raw_score * LOW_CLOUD_COVER_SCORE_FACTOR))),
         )
-    if weather.wind_speed >= 20.0:
+    if wind_speed >= 20.0:
         capped_score = min(
             capped_score,
             min(STRONG_WIND_SCORE_CAP, int(round(raw_score * STRONG_WIND_SCORE_FACTOR))),
         )
+    if summit_cloud_cover_low >= SUMMIT_CLOUD_COVER_MAX:
+        capped_score = min(capped_score, SUMMIT_IN_CLOUD_SCORE_CAP)
 
     return max(0, capped_score)

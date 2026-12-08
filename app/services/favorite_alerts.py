@@ -114,7 +114,7 @@ async def _score_peak(
 ) -> dict[str, Any] | None:
     """Score du sommet pour `date` 6h, ou None si la météo est indisponible. Ne lève jamais."""
     try:
-        weather = await weather_service.get_forecast(
+        zone = await weather_service.get_forecast_area(
             lat=float(cast(float, peak.lat)),
             lng=float(cast(float, peak.lng)),
             date=date,
@@ -122,7 +122,7 @@ async def _score_peak(
         )
         return cast(
             dict[str, Any],
-            calculate_score(weather, peak_altitude=int(cast(int, peak.altitude))),
+            calculate_score(zone.summit, zone.valley, peak_altitude=int(cast(int, peak.altitude))),
         )
     except Exception as error:
         logger.error(

@@ -22,9 +22,9 @@ from app.domain.score import (
     _verdict_label_code,
     _wind_component,
     build_score_presentation,
-    calculate_score,
 )
-from app.domain.score import ScoreConditions, ScoreResult
+from tests.weather_helpers import make_weather, v0_score
+from app.domain.score import ScoreConditions, ScoreResult, calculate_score
 from app.domain.weather_types import PressureLevelData, WeatherData
 from typing import cast
 
@@ -33,7 +33,7 @@ from typing import cast
 
 
 def weather(
-    cloud_base: int = 1000,
+    cloud_base: int | None = 1000,
     humidity: float = 85.0,
     wind_speed: float = 10.0,
     temperature_925hpa: float = 5.0,
@@ -43,13 +43,12 @@ def weather(
     month: int = 3,
 ) -> WeatherData:
     """Données météo favorables par défaut (bon cas mer de nuage)."""
-    return WeatherData(
+    return make_weather(
         cloud_base=cloud_base,
         humidity=humidity,
         wind_speed=wind_speed,
-        temperature_2m=10.0,
-        temperature_850hpa=temperature_850hpa,
         temperature_925hpa=temperature_925hpa,
+        temperature_850hpa=temperature_850hpa,
         pressure=pressure,
         cloud_cover_low=cloud_cover_low,
         month=month,
@@ -67,42 +66,42 @@ class TestConditionsBloquantes:
 
     def test_cloud_base_au_dessus_sommet_verdict_none(self) -> None:
         """cloud_base >= peak_altitude → condition bloquante → verdict "none"."""
-        result = calculate_score(weather(cloud_base=2500), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=2500), peak_altitude=1500)
         assert result["score"] == 0
         assert result["verdict"] == "none"
 
     def test_cloud_base_egal_sommet_verdict_none(self) -> None:
         """cloud_base == peak_altitude → condition bloquante → verdict "none"."""
-        result = calculate_score(weather(cloud_base=1500), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=1500), peak_altitude=1500)
         assert result["score"] == 0
         assert result["verdict"] == "none"
 
     def test_cloud_cover_low_insuffisant_verdict_none(self) -> None:
         """cloud_cover_low < 45% → couche trop fragmentée → condition bloquante → verdict "none"."""
-        result = calculate_score(weather(cloud_base=800, cloud_cover_low=10.0), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=800, cloud_cover_low=10.0), peak_altitude=1500)
         assert result["score"] == 0
         assert result["verdict"] == "none"
 
     def test_cloud_cover_low_zero_verdict_none(self) -> None:
         """cloud_cover_low = 0% → ciel parfaitement dégagé → verdict "none"."""
-        result = calculate_score(weather(cloud_base=800, cloud_cover_low=0.0), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=800, cloud_cover_low=0.0), peak_altitude=1500)
         assert result["score"] == 0
         assert result["verdict"] == "none"
 
     def test_cloud_cover_low_fragmented_verdict_none(self) -> None:
         """cloud_cover_low juste sous 45% → pas assez de nuages bas pour scorer."""
-        result = calculate_score(weather(cloud_base=800, cloud_cover_low=44.0), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=800, cloud_cover_low=44.0), peak_altitude=1500)
         assert result["score"] == 0
         assert result["verdict"] == "none"
 
     def test_cloud_cover_low_exactement_seuil_passe(self) -> None:
         """cloud_cover_low = 45.0% → seuil atteint → conditions non bloquantes."""
-        result = calculate_score(weather(cloud_base=800, cloud_cover_low=45.0), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=800, cloud_cover_low=45.0), peak_altitude=1500)
         assert result["verdict"] != "none"
 
     def test_conditions_bloquantes_retournent_zero_conditions(self) -> None:
         """Toutes les composantes sont à 0.0 pour les cas bloquants."""
-        result = calculate_score(weather(cloud_base=2500), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=2500), peak_altitude=1500)
         cond = result["conditions"]
         assert cond["cloud_base_score"] == 0.0
         assert cond["humidity_score"] == 0.0
@@ -112,7 +111,7 @@ class TestConditionsBloquantes:
 
     def test_cloud_cover_low_bloquant_conditions_zero(self) -> None:
         """cloud_cover_low bloquant → toutes les composantes à 0.0."""
-        result = calculate_score(weather(cloud_base=800, cloud_cover_low=5.0), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=800, cloud_cover_low=5.0), peak_altitude=1500)
         cond = result["conditions"]
         assert cond["cloud_base_score"] == 0.0
         assert cond["humidity_score"] == 0.0
@@ -133,13 +132,13 @@ class TestCloudBaseCondition:
 
     def test_cloud_base_sous_le_sommet_score_eleve(self) -> None:
         """cloud_base 1000m, sommet 1500m → nuages sous le sommet → score élevé."""
-        result = calculate_score(weather(cloud_base=1000), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=1000), peak_altitude=1500)
         assert result["score"] >= 70
         assert result["verdict"] == "high"
 
     def test_cloud_base_tres_bas_score_maximal(self) -> None:
         """cloud_base 200m, sommet 1500m → très favorable (avec inversion marquée)."""
-        result = calculate_score(
+        result = v0_score(
             weather(cloud_base=200, temperature_925hpa=3.0, temperature_850hpa=10.0),
             peak_altitude=1500,
         )
@@ -165,14 +164,14 @@ class TestHumidityScore:
 
     def test_humidite_elevee_favorise_le_score(self) -> None:
         """90% d'humidité → composante haute."""
-        base = calculate_score(weather(humidity=60.0, cloud_base=800), peak_altitude=1500)
-        high_humidity = calculate_score(weather(humidity=90.0, cloud_base=800), peak_altitude=1500)
+        base = v0_score(weather(humidity=60.0, cloud_base=800), peak_altitude=1500)
+        high_humidity = v0_score(weather(humidity=90.0, cloud_base=800), peak_altitude=1500)
         assert high_humidity["score"] > base["score"]
 
     def test_humidite_faible_penalise_le_score(self) -> None:
         """30% d'humidité → conditions sèches → score réduit."""
-        result = calculate_score(weather(humidity=30.0, cloud_base=800), peak_altitude=1500)
-        result_humid = calculate_score(weather(humidity=90.0, cloud_base=800), peak_altitude=1500)
+        result = v0_score(weather(humidity=30.0, cloud_base=800), peak_altitude=1500)
+        result_humid = v0_score(weather(humidity=90.0, cloud_base=800), peak_altitude=1500)
         assert result["score"] < result_humid["score"]
 
     def test_humidity_component_seuil_min(self) -> None:
@@ -195,14 +194,14 @@ class TestWindScore:
 
     def test_vent_faible_favorise_le_score(self) -> None:
         """5 km/h → calme → composante haute."""
-        calm = calculate_score(weather(wind_speed=5.0, cloud_base=800), peak_altitude=1500)
-        windy = calculate_score(weather(wind_speed=30.0, cloud_base=800), peak_altitude=1500)
+        calm = v0_score(weather(wind_speed=5.0, cloud_base=800), peak_altitude=1500)
+        windy = v0_score(weather(wind_speed=30.0, cloud_base=800), peak_altitude=1500)
         assert calm["score"] > windy["score"]
 
     def test_vent_fort_penalise_le_score(self) -> None:
         """60 km/h → vent fort → score réduit significativement."""
-        result = calculate_score(weather(wind_speed=60.0, cloud_base=800), peak_altitude=1500)
-        result_calm = calculate_score(weather(wind_speed=5.0, cloud_base=800), peak_altitude=1500)
+        result = v0_score(weather(wind_speed=60.0, cloud_base=800), peak_altitude=1500)
+        result_calm = v0_score(weather(wind_speed=5.0, cloud_base=800), peak_altitude=1500)
         assert result["score"] < result_calm["score"]
 
     def test_wind_component_calme_parfait(self) -> None:
@@ -226,11 +225,11 @@ class TestInversionScore:
 
     def test_inversion_thermique_presente_favorise_score(self) -> None:
         """T925=2°C, T850=8°C → inversion → favorable."""
-        with_inversion = calculate_score(
+        with_inversion = v0_score(
             weather(temperature_925hpa=2.0, temperature_850hpa=8.0, cloud_base=800),
             peak_altitude=1500,
         )
-        without_inversion = calculate_score(
+        without_inversion = v0_score(
             weather(temperature_925hpa=15.0, temperature_850hpa=2.0, cloud_base=800),
             peak_altitude=1500,
         )
@@ -238,7 +237,7 @@ class TestInversionScore:
 
     def test_pas_d_inversion_penalise_score(self) -> None:
         """Gradient normal (T925 chaude, T850 froide) → pas d'inversion → score réduit."""
-        result = calculate_score(
+        result = v0_score(
             weather(temperature_925hpa=20.0, temperature_850hpa=5.0, cloud_base=800),
             peak_altitude=1500,
         )
@@ -266,8 +265,8 @@ class TestPressureScore:
 
     def test_pression_elevee_favorise_score(self) -> None:
         """1030 hPa → anticyclone → score plus élevé."""
-        high_pres = calculate_score(weather(pressure=1030.0, cloud_base=800), peak_altitude=1500)
-        low_pres = calculate_score(weather(pressure=1005.0, cloud_base=800), peak_altitude=1500)
+        high_pres = v0_score(weather(pressure=1030.0, cloud_base=800), peak_altitude=1500)
+        low_pres = v0_score(weather(pressure=1005.0, cloud_base=800), peak_altitude=1500)
         assert high_pres["score"] > low_pres["score"]
 
     def test_pressure_component_anticyclone(self) -> None:
@@ -285,7 +284,7 @@ class TestPressureScore:
 
     def test_conditions_contient_pressure_score(self) -> None:
         """Le résultat doit inclure pressure_score dans les conditions."""
-        result = calculate_score(weather(), peak_altitude=1500)
+        result = v0_score(weather(), peak_altitude=1500)
         assert "pressure_score" in result["conditions"]
 
 
@@ -302,7 +301,7 @@ class TestVerdict:
     """
 
     def test_verdict_high(self) -> None:
-        result = calculate_score(
+        result = v0_score(
             weather(
                 cloud_base=500,
                 humidity=92.0,
@@ -320,19 +319,19 @@ class TestVerdict:
 
     def test_verdict_none_cloud_base_bloquant(self) -> None:
         """cloud_base >= sommet → condition bloquante → verdict "none", score 0."""
-        result = calculate_score(weather(cloud_base=3000), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=3000), peak_altitude=1500)
         assert result["verdict"] == "none"
         assert result["score"] == 0
 
     def test_verdict_none_cloud_cover_low_bloquant(self) -> None:
         """cloud_cover_low < 45% → couche basse trop faible → verdict "none", score 0."""
-        result = calculate_score(weather(cloud_base=800, cloud_cover_low=15.0), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=800, cloud_cover_low=15.0), peak_altitude=1500)
         assert result["verdict"] == "none"
         assert result["score"] == 0
 
     def test_verdict_high_exige_55_pour_cloud_cover_low(self) -> None:
         """cloud_cover_low < 45% → aucun score ; entre 45% et 54% → jamais high."""
-        result = calculate_score(
+        result = v0_score(
             weather(
                 cloud_base=500,
                 humidity=92.0,
@@ -350,7 +349,7 @@ class TestVerdict:
 
     def test_verdict_high_a_45_ne_passe_pas(self) -> None:
         """cloud_cover_low = 45% → score possible, mais jamais high."""
-        result = calculate_score(
+        result = v0_score(
             weather(
                 cloud_base=500,
                 humidity=92.0,
@@ -368,7 +367,7 @@ class TestVerdict:
 
     def test_verdict_low_flux_normal(self) -> None:
         """cloud_base < sommet, cloud_cover_low < 45%, conditions défavorables → verdict none."""
-        result = calculate_score(
+        result = v0_score(
             weather(
                 cloud_base=1400,  # juste sous le sommet mais toutes conditions mauvaises
                 humidity=30.0,
@@ -386,7 +385,7 @@ class TestVerdict:
 
     def test_verdict_medium_existe(self) -> None:
         """Conditions mixtes → verdict medium possible."""
-        result = calculate_score(
+        result = v0_score(
             weather(
                 cloud_base=1400,
                 humidity=70.0,
@@ -409,27 +408,27 @@ class TestStructureRetour:
     """La fonction doit retourner tous les champs attendus par l'endpoint."""
 
     def test_champs_obligatoires_presents(self) -> None:
-        result = calculate_score(weather(), peak_altitude=1500)
+        result = v0_score(weather(), peak_altitude=1500)
         assert "score" in result
         assert "verdict" in result
         assert "cloud_base" in result
         assert "conditions" in result
 
     def test_score_entre_0_et_100(self) -> None:
-        result = calculate_score(weather(), peak_altitude=1500)
+        result = v0_score(weather(), peak_altitude=1500)
         assert 0 <= result["score"] <= 100
 
     def test_cloud_base_repris_dans_retour(self) -> None:
-        result = calculate_score(weather(cloud_base=1234), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=1234), peak_altitude=1500)
         assert result["cloud_base"] == 1234
 
     def test_cloud_base_repris_dans_retour_cas_bloquant(self) -> None:
         """cloud_base est retourné même pour les cas bloquants."""
-        result = calculate_score(weather(cloud_base=2000), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=2000), peak_altitude=1500)
         assert result["cloud_base"] == 2000
 
     def test_conditions_contient_composantes(self) -> None:
-        result = calculate_score(weather(), peak_altitude=1500)
+        result = v0_score(weather(), peak_altitude=1500)
         conditions = result["conditions"]
         assert "cloud_base_score" in conditions
         assert "humidity_score" in conditions
@@ -438,16 +437,16 @@ class TestStructureRetour:
         assert "pressure_score" in conditions
 
     def test_verdict_valeur_valide(self) -> None:
-        result = calculate_score(weather(), peak_altitude=1500)
+        result = v0_score(weather(), peak_altitude=1500)
         assert result["verdict"] in ("none", "high", "medium", "low")
 
     def test_verdict_valeur_valide_cas_bloquant(self) -> None:
-        result = calculate_score(weather(cloud_base=3000), peak_altitude=1500)
+        result = v0_score(weather(cloud_base=3000), peak_altitude=1500)
         assert result["verdict"] in ("none", "high", "medium", "low")
 
     def test_score_ne_depasse_pas_100(self) -> None:
         """Avec toutes les conditions maximales, le score ne dépasse pas 100."""
-        result = calculate_score(
+        result = v0_score(
             weather(
                 cloud_base=100,
                 humidity=95.0,
@@ -474,7 +473,7 @@ class TestPresentationHelpers:
         assert _verdict_label_code("none") == "score.label.none"
 
     def test_context_message_ete_score_faible(self) -> None:
-        result = calculate_score(
+        result = v0_score(
             weather(
                 cloud_base=1400,
                 humidity=45.0,
@@ -505,7 +504,7 @@ class TestPresentationHelpers:
             cloud_cover_low=55.0,
             month=10,
         )
-        result = calculate_score(
+        result = v0_score(
             target_weather,
             peak_altitude=1500,
         )
@@ -521,6 +520,11 @@ class TestPresentationHelpers:
                 "score": 0,
                 "verdict": "none",
                 "cloud_base": 1700,
+                "layer_top": 1700,
+                "summit_emerges": False,
+                "ground_fog": False,
+                "inversion_delta_c": 1.0,
+                "valley_inversion_c": 1.0,
                 "conditions": cast(ScoreConditions, {}),
             },
         )
@@ -541,6 +545,11 @@ class TestPresentationHelpers:
                 "score": 30,
                 "verdict": "low",
                 "cloud_base": 900,
+                "layer_top": 900,
+                "summit_emerges": False,
+                "ground_fog": False,
+                "inversion_delta_c": 1.0,
+                "valley_inversion_c": 1.0,
                 "conditions": cast(
                     ScoreConditions,
                     {
@@ -565,6 +574,11 @@ class TestPresentationHelpers:
                 "score": 30,
                 "verdict": "low",
                 "cloud_base": 900,
+                "layer_top": 900,
+                "summit_emerges": False,
+                "ground_fog": False,
+                "inversion_delta_c": -1.0,
+                "valley_inversion_c": 1.0,
                 "conditions": cast(
                     ScoreConditions,
                     {
@@ -579,7 +593,7 @@ class TestPresentationHelpers:
         )
         assert _context_payload(
             inversion_result,
-            weather(temperature_925hpa=8.0, temperature_850hpa=7.0),
+            weather(),
             peak_altitude=1500,
         ) == ("score.context.low.no_inversion", {})
 
@@ -589,6 +603,11 @@ class TestPresentationHelpers:
                 "score": 30,
                 "verdict": "low",
                 "cloud_base": 900,
+                "layer_top": 900,
+                "summit_emerges": False,
+                "ground_fog": False,
+                "inversion_delta_c": 1.0,
+                "valley_inversion_c": 1.0,
                 "conditions": cast(
                     ScoreConditions,
                     {
@@ -613,6 +632,11 @@ class TestPresentationHelpers:
                 "score": 30,
                 "verdict": "low",
                 "cloud_base": 1450,
+                "layer_top": 1450,
+                "summit_emerges": False,
+                "ground_fog": False,
+                "inversion_delta_c": 1.0,
+                "valley_inversion_c": 1.0,
                 "conditions": cast(
                     ScoreConditions,
                     {
@@ -637,6 +661,11 @@ class TestPresentationHelpers:
                 "score": 30,
                 "verdict": "low",
                 "cloud_base": 900,
+                "layer_top": 900,
+                "summit_emerges": False,
+                "ground_fog": False,
+                "inversion_delta_c": 1.0,
+                "valley_inversion_c": 1.0,
                 "conditions": cast(
                     ScoreConditions,
                     {
@@ -662,6 +691,11 @@ class TestPresentationHelpers:
                 "score": 0,
                 "verdict": "none",
                 "cloud_base": 0,
+                "layer_top": 0,
+                "summit_emerges": False,
+                "ground_fog": False,
+                "inversion_delta_c": 1.0,
+                "valley_inversion_c": 1.0,
                 "conditions": cast(ScoreConditions, {}),
             },
         )
@@ -688,6 +722,11 @@ class TestPresentationHelpers:
                         "score": 80,
                         "verdict": "high",
                         "cloud_base": 800,
+                        "layer_top": 800,
+                        "summit_emerges": False,
+                        "ground_fog": False,
+                        "inversion_delta_c": 1.0,
+                        "valley_inversion_c": 1.0,
                         "conditions": base_conditions,
                     },
                 ),
@@ -703,6 +742,11 @@ class TestPresentationHelpers:
                         "score": 70,
                         "verdict": "high",
                         "cloud_base": 800,
+                        "layer_top": 800,
+                        "summit_emerges": False,
+                        "ground_fog": False,
+                        "inversion_delta_c": 1.0,
+                        "valley_inversion_c": 1.0,
                         "conditions": cast(
                             ScoreConditions,
                             {
@@ -727,6 +771,11 @@ class TestPresentationHelpers:
                         "score": 40,
                         "verdict": "medium",
                         "cloud_base": 800,
+                        "layer_top": 800,
+                        "summit_emerges": False,
+                        "ground_fog": False,
+                        "inversion_delta_c": 1.0,
+                        "valley_inversion_c": 1.0,
                         "conditions": cast(
                             ScoreConditions,
                             {
@@ -751,6 +800,11 @@ class TestPresentationHelpers:
                         "score": 39,
                         "verdict": "low",
                         "cloud_base": 800,
+                        "layer_top": 800,
+                        "summit_emerges": False,
+                        "ground_fog": False,
+                        "inversion_delta_c": 1.0,
+                        "valley_inversion_c": 1.0,
                         "conditions": cast(
                             ScoreConditions,
                             {
@@ -786,7 +840,12 @@ class TestPresentationHelpers:
             {
                 "score": 82,
                 "verdict": "high",
-                "cloud_base": 700,
+                "cloud_base": 300,
+                "layer_top": 925,
+                "summit_emerges": True,
+                "ground_fog": False,
+                "inversion_delta_c": 4.4,
+                "valley_inversion_c": 1.0,
                 "conditions": cast(
                     ScoreConditions,
                     {
@@ -799,13 +858,10 @@ class TestPresentationHelpers:
                 ),
             },
         )
-        weather_data = WeatherData(
-            cloud_base=700,
+        valley_data = make_weather(
+            cloud_base=300,
             humidity=92.0,
             wind_speed=5.0,
-            temperature_2m=10.0,
-            temperature_850hpa=8.0,
-            temperature_925hpa=2.0,
             pressure=1028.0,
             cloud_cover_low=75.0,
             month=10,
@@ -821,21 +877,21 @@ class TestPresentationHelpers:
         )
         presentation = build_score_presentation(
             result=result,
-            weather=weather_data,
+            valley=valley_data,
             date="2026-10-15",
             lat=45.83,
             lng=6.86,
             peak_altitude=1500,
         )
         assert presentation["label_code"] == "score.label.high"
-        assert presentation["context_code"] == "score.context.high.stable_window"
-        assert presentation["context_params"] == {"cloud_base_gap_m": 800}
+        assert presentation["context_code"] == "score.context.high.summit_emerges"
+        assert presentation["context_params"] == {"layer_top_m": 925, "margin_m": 575}
         assert presentation["stability_hours"] == 48
         assert presentation["sunrise"] is not None
         assert presentation["optimal_window_start"] is not None
         assert presentation["optimal_window_end"] is not None
         assert presentation["cloud_layer_viz"]["summit_altitude"] == 1500
-        assert presentation["cloud_layer_viz"]["cloud_base"] == 700
+        assert presentation["cloud_layer_viz"]["cloud_base"] == 300
         assert presentation["cloud_layer_viz"]["pressure_levels"][0]["pressure_hpa"] == 925
 
 
@@ -848,7 +904,7 @@ class TestCloudBaseNullable:
     def test_cloud_base_none_couverture_haute_overcast_summit(self) -> None:
         target = weather(cloud_cover_low=93.0)
         target.cloud_base = None
-        result = calculate_score(target, peak_altitude=1500)
+        result = v0_score(target, peak_altitude=1500)
         assert result["score"] == 0
         assert result["verdict"] == "none"
         assert result["cloud_base"] is None
@@ -857,34 +913,34 @@ class TestCloudBaseNullable:
     def test_cloud_base_none_couverture_basse_clear_sky(self) -> None:
         target = weather(cloud_cover_low=0.0)
         target.cloud_base = None
-        result = calculate_score(target, peak_altitude=1500)
+        result = v0_score(target, peak_altitude=1500)
         assert result["verdict"] == "none"
         assert _context_payload(result, target, 1500) == ("score.context.none.clear_sky", {})
 
     def test_clear_sky_prioritaire_quand_les_deux_barrieres_sont_vraies(self) -> None:
         """Cas du 6/12 au Moucherotte : couverture 0 % et aucun niveau saturé."""
         target = weather(cloud_base=1700, cloud_cover_low=0.0)
-        result = calculate_score(target, peak_altitude=1500)
+        result = v0_score(target, peak_altitude=1500)
         assert _context_payload(result, target, 1500) == ("score.context.none.clear_sky", {})
 
     def test_seuil_45_exact_n_est_plus_clear_sky(self) -> None:
         target = weather(cloud_base=1700, cloud_cover_low=45.0)
-        result = calculate_score(target, peak_altitude=1500)
+        result = v0_score(target, peak_altitude=1500)
         assert _context_payload(result, target, 1500) == ("score.context.none.overcast_summit", {})
 
     def test_couche_au_niveau_du_sommet_overcast_summit(self) -> None:
         target = weather(cloud_base=1500, cloud_cover_low=80.0)
-        result = calculate_score(target, peak_altitude=1500)
+        result = v0_score(target, peak_altitude=1500)
         assert _context_payload(result, target, 1500) == ("score.context.none.overcast_summit", {})
 
     def test_cloud_base_sous_sommet_et_ciel_couvert_n_est_pas_none(self) -> None:
         target = weather(cloud_base=800, cloud_cover_low=80.0)
-        assert calculate_score(target, peak_altitude=1500)["verdict"] != "none"
+        assert v0_score(target, peak_altitude=1500)["verdict"] != "none"
 
     def test_cloud_layer_viz_accepte_cloud_base_none(self) -> None:
         target = weather(cloud_cover_low=93.0)
         target.cloud_base = None
-        result = calculate_score(target, peak_altitude=1500)
+        result = v0_score(target, peak_altitude=1500)
         presentation = build_score_presentation(result, target, "2026-12-06", 45.1, 5.6, 1500)
         assert presentation["cloud_layer_viz"]["cloud_base"] is None
         assert presentation["context_code"] == "score.context.none.overcast_summit"
@@ -892,7 +948,14 @@ class TestCloudBaseNullable:
 
 
 class TestNonRegressionV0:
-    """Scores et verdicts numériques de la V0 inchangés (11.1 ne change que les codes)."""
+    """Scores et verdicts numériques de la V0 rejoués sur le cœur de la V1 (story 11.4).
+
+    La table (687 cas) est inchangée : une couche d'épaisseur nulle à `cloud_base` (haut = base),
+    inversion = T850 - T925, humidité/vent/pression/nuages bas lus sur une seule maille et nuages
+    bas du sommet à 0 % redonnent exactement les scores, verdicts et composantes de la V0. Les
+    changements délibérés de la 11.4 (couche lue en vallée, émergence, brouillard) ne passent pas
+    par ce mapping : ils sont testés dans TestCalculateScoreV1 et dans tests/test_score_recette.py.
+    """
 
     def test_golden_v0(self) -> None:
         import json
@@ -903,18 +966,196 @@ class TestNonRegressionV0:
         )
         assert len(golden["cases"]) == 687  # 672 de grille + 15 cas limites
         for case in golden["cases"]:
-            target = WeatherData(
+            target = make_weather(
                 cloud_base=case["cloud_base"],
                 humidity=case["humidity"],
                 wind_speed=case["wind_speed"],
-                temperature_2m=5.0,
                 temperature_850hpa=case["temperature_850hpa"],
                 temperature_925hpa=case["temperature_925hpa"],
                 pressure=case["pressure"],
                 cloud_cover_low=case["cloud_cover_low"],
-                month=3,
             )
-            result = calculate_score(target, peak_altitude=golden["peak_altitude"])
+            result = v0_score(target, peak_altitude=golden["peak_altitude"])
             assert result["score"] == case["score"], case
             assert result["verdict"] == case["verdict"], case
             assert dict(result["conditions"]) == case["conditions"], case
+
+
+class TestCalculateScoreV1:
+    """Story 11.4 : le score lit la couche basse en vallée et l'émergence du sommet."""
+
+    PEAK = 1900
+
+    @staticmethod
+    def lvl(
+        pressure: int, altitude: int, temp: float, rh: float, spread: float
+    ) -> PressureLevelData:
+        return PressureLevelData(
+            pressure_hpa=pressure,
+            altitude_m=altitude,
+            temperature_c=temp,
+            relative_humidity=rh,
+            dew_point_spread=spread,
+        )
+
+    def profile(self, top_altitude: int = 1000) -> list[PressureLevelData]:
+        """Couche saturée de 925 hPa (800 m) jusqu'à `top_altitude`, 850 hPa à 9 °C au-dessus."""
+        return [
+            self.lvl(925, 800, 5.0, 95.0, 0.5),
+            self.lvl(900, top_altitude, 7.0, 70.0, 4.0),
+            self.lvl(850, 1500 if top_altitude < 1500 else top_altitude + 500, 9.0, 60.0, 8.0),
+        ]
+
+    def valley(self, **overrides: object) -> WeatherData:
+        params: dict[str, object] = {
+            "cloud_base": 800,
+            "humidity": 90.0,
+            "wind_speed": 5.0,
+            "temperature_2m": 4.0,
+            "temperature_850hpa": 9.0,
+            "temperature_925hpa": 5.0,
+            "pressure": 1000.0,
+            "pressure_msl": 1025.0,
+            "cloud_cover_low": 80.0,
+            "pressure_levels": self.profile(),
+        }
+        params.update(overrides)
+        return make_weather(**params)  # type: ignore[arg-type]
+
+    def summit(self, cover: float = 0.0) -> WeatherData:
+        return make_weather(cloud_cover_low=cover, humidity=30.0, wind_speed=40.0, pressure=800.0)
+
+    def test_summit_emerging_above_a_valley_layer_is_high(self) -> None:
+        result = calculate_score(self.summit(), self.valley(), self.PEAK)
+        assert result["verdict"] == "high"
+        assert result["score"] >= 70
+        assert result["cloud_base"] == 800
+        assert result["layer_top"] == 1000
+        assert result["summit_emerges"] is True
+        assert result["ground_fog"] is False
+        assert result["inversion_delta_c"] == 4.0  # T(850) - T(dernier niveau saturé)
+        assert result["valley_inversion_c"] == 5.0  # T(850) - T(2 m en vallée)
+
+    def test_low_cover_in_the_valley_is_clear_sky_even_with_a_saturated_level(self) -> None:
+        result = calculate_score(self.summit(), self.valley(cloud_cover_low=30.0), self.PEAK)
+        assert (result["score"], result["verdict"]) == (0, "none")
+        assert result["summit_emerges"] is False
+
+    def test_no_saturated_level_and_no_fog_is_blocked(self) -> None:
+        dry_levels = [self.lvl(925, 800, 5.0, 60.0, 8.0), self.lvl(850, 1500, 9.0, 55.0, 9.0)]
+        result = calculate_score(self.summit(), self.valley(pressure_levels=dry_levels), self.PEAK)
+        assert (result["score"], result["verdict"]) == (0, "none")
+        assert result["cloud_base"] is None
+        assert result["layer_top"] is None
+
+    def test_layer_open_to_the_top_is_blocked(self) -> None:
+        wet = [self.lvl(925, 800, 5.0, 95.0, 0.5), self.lvl(850, 1500, 3.0, 96.0, 0.4)]
+        result = calculate_score(self.summit(), self.valley(pressure_levels=wet), self.PEAK)
+        assert (result["score"], result["verdict"]) == (0, "none")
+        assert result["cloud_base"] == 800
+        assert result["layer_top"] is None
+        assert result["summit_emerges"] is False
+
+    def test_layer_top_at_or_above_the_summit_is_blocked(self) -> None:
+        taken = self.valley(pressure_levels=self.profile(top_altitude=self.PEAK))
+        result = calculate_score(self.summit(), taken, self.PEAK)
+        assert (result["score"], result["verdict"]) == (0, "none")
+        assert result["layer_top"] == self.PEAK
+
+    def test_layer_top_inside_the_margin_is_capped_and_not_high(self) -> None:
+        close = self.valley(pressure_levels=self.profile(top_altitude=self.PEAK - 100))
+        result = calculate_score(self.summit(), close, self.PEAK)
+        assert result["score"] <= 55
+        assert result["verdict"] != "high"
+        assert result["summit_emerges"] is False
+
+    def test_cloudy_summit_does_not_emerge_and_is_never_high(self) -> None:
+        result = calculate_score(self.summit(cover=30.0), self.valley(), self.PEAK)
+        assert result["summit_emerges"] is False
+        assert result["verdict"] != "high"
+
+    def test_summit_inside_the_cloud_caps_the_score_at_low(self) -> None:
+        """D1 : sommet pris dans le nuage = chance faible, même si la vallée est idéale."""
+        result = calculate_score(self.summit(cover=60.0), self.valley(), self.PEAK)
+        assert result["score"] <= 39
+        assert result["verdict"] == "low"
+
+    def test_summit_cover_just_below_the_threshold_is_not_capped(self) -> None:
+        result = calculate_score(self.summit(cover=29.0), self.valley(), self.PEAK)
+        assert result["score"] >= 70
+        assert result["verdict"] == "high"
+
+    def test_summit_cover_at_the_threshold_is_capped(self) -> None:
+        result = calculate_score(self.summit(cover=30.0), self.valley(), self.PEAK)
+        assert result["score"] <= 39
+        assert result["verdict"] == "low"
+
+    def test_isolated_summit_in_fog_is_not_a_sea_of_clouds(self) -> None:
+        """Vallée = sommet (sommet isolé) : son brouillard l'enveloppe, il ne la domine pas."""
+        fog = self.fog(cloud_cover_low=100.0)
+        result = calculate_score(fog, fog, self.PEAK)
+        assert result["ground_fog"] is True
+        assert result["score"] <= 39
+        assert result["verdict"] == "low"
+
+    def test_no_valley_inversion_caps_the_score_whatever_the_layer(self) -> None:
+        """T(850) - T(2 m) <= 0 : pas d'inversion de vallée, plafond à 39."""
+        warm = self.valley(temperature_2m=10.0)
+        result = calculate_score(self.summit(), warm, self.PEAK)
+        assert result["valley_inversion_c"] == -1.0
+        assert result["score"] <= 39
+        assert result["verdict"] == "low"
+
+    def test_strong_valley_inversion_boosts_the_inversion_component(self) -> None:
+        neutral = calculate_score(self.summit(), self.valley(temperature_2m=7.0), self.PEAK)
+        boosted = calculate_score(self.summit(), self.valley(temperature_2m=4.0), self.PEAK)
+        assert neutral["valley_inversion_c"] == 2.0
+        assert neutral["conditions"]["inversion_score"] == 0.875  # delta de couche seul
+        assert boosted["valley_inversion_c"] == 5.0
+        assert boosted["conditions"]["inversion_score"] == 1.0
+        assert boosted["score"] > neutral["score"]
+
+    def test_humidity_wind_and_pressure_are_read_in_the_valley(self) -> None:
+        """Le sommet (sec, venteux, basse pression) ne change rien aux composantes de vallée."""
+        result = calculate_score(self.summit(), self.valley(), self.PEAK)
+        assert result["conditions"]["humidity_score"] == round(_humidity_component(90.0), 3)
+        assert result["conditions"]["wind_score"] == round(_wind_component(5.0), 3)
+        assert result["conditions"]["pressure_score"] == round(_pressure_component(1025.0), 3)
+
+    def test_strong_valley_wind_caps_the_score(self) -> None:
+        result = calculate_score(self.summit(), self.valley(wind_speed=25.0), self.PEAK)
+        assert result["score"] <= 39
+        assert result["verdict"] == "low"
+
+    def fog(self, **overrides: object) -> WeatherData:
+        """Brouillard au sol : T - Td < 1 °C, HR > 95 %, vent < 10 km/h, aucun niveau saturé."""
+        params: dict[str, object] = {
+            "humidity": 97.0,
+            "wind_speed": 3.0,
+            "temperature_2m": 2.0,
+            "dew_point_2m": 1.5,
+            "temperature_850hpa": 6.0,
+            "pressure_levels": [
+                self.lvl(1000, 294, 3.0, 60.0, 8.0),
+                self.lvl(850, 1500, 6.0, 55.0, 9.0),
+            ],
+        }
+        params.update(overrides)
+        return self.valley(**params)
+
+    def test_ground_fog_is_a_layer_of_unknown_thickness_capped_at_medium(self) -> None:
+        result = calculate_score(self.summit(), self.fog(), self.PEAK)
+        assert result["ground_fog"] is True
+        assert result["cloud_base"] is None
+        assert result["layer_top"] is None
+        assert result["summit_emerges"] is False
+        assert result["inversion_delta_c"] == 4.0  # T(850) - T(2 m)
+        assert result["verdict"] in ("medium", "low")
+        assert result["verdict"] != "none"
+        assert result["score"] <= 69
+
+    def test_fog_with_strong_wind_is_not_fog(self) -> None:
+        """T - Td < 1 °C mais vent >= 10 km/h : le brouillard se lève, aucune couche."""
+        result = calculate_score(self.summit(), self.fog(wind_speed=25.0), self.PEAK)
+        assert result["ground_fog"] is False
+        assert (result["score"], result["verdict"]) == (0, "none")

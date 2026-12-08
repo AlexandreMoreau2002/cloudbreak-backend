@@ -11,6 +11,7 @@ On mocke :
 Pour tester uniquement la logique de l'endpoint lui-même.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch, MagicMock
 
@@ -18,6 +19,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
+from tests.weather_helpers import zone_of
 from app.core.dependencies import get_current_user, get_redis
 from app.db.session import get_db
 from app.domain.weather_types import (
@@ -47,6 +49,8 @@ MOCK_WEATHER = WeatherData(
     temperature_850hpa=9.0,
     temperature_925hpa=5.0,
     pressure=1015.0,
+    pressure_msl=1015.0,
+    dew_point_2m=2.0,
     cloud_cover_low=55.0,
     month=10,
     pressure_levels=[
@@ -58,6 +62,13 @@ MOCK_WEATHER = WeatherData(
             dew_point_spread=1.0,
         ),
         PressureLevelData(
+            pressure_hpa=900,
+            altitude_m=1000,
+            temperature_c=7.0,
+            relative_humidity=70.0,
+            dew_point_spread=4.0,
+        ),
+        PressureLevelData(
             pressure_hpa=850,
             altitude_m=1500,
             temperature_c=9.0,
@@ -67,12 +78,12 @@ MOCK_WEATHER = WeatherData(
     ],
 )
 
+
+MOCK_ZONE = zone_of(MOCK_WEATHER)
 WEEK_HOURS = (6, 8, 10, 12, 14, 16, 18, 20, 22)
 WEEK_START_DATE = datetime.now(UTC).date()
 MOCK_WEEK = {
-    (WEEK_START_DATE + timedelta(days=offset)).isoformat(): {
-        hour: MOCK_WEATHER for hour in WEEK_HOURS
-    }
+    (WEEK_START_DATE + timedelta(days=offset)).isoformat(): {hour: MOCK_ZONE for hour in WEEK_HOURS}
     for offset in range(7)
 }
 
@@ -111,9 +122,9 @@ async def test_score_retourne_200_avec_jwt_valide(auth_override: None) -> None:
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
     with patch_peak, patch_weather:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -144,20 +155,22 @@ async def test_score_retourne_200_avec_jwt_valide(auth_override: None) -> None:
     assert data["peak_slug"] == "mont-blanc"
     assert data["peak_region"] == "Massif du Mont-Blanc"
     assert data["label_code"] == "score.label.high"
-    assert data["context_code"] == "score.context.high.stable_window"
-    assert data["context_params"] == {"cloud_base_gap_m": 700}
+    assert data["context_code"] == "score.context.high.summit_emerges"
+    assert data["context_params"] == {"layer_top_m": 1000, "margin_m": 500}
     assert data["optimal_window_start"]
     assert data["optimal_window_end"]
     assert data["sunrise"]
     assert isinstance(data["stability_hours"], int)
     assert data["conditions"]["cloud_base_m"] == 800
+    assert data["conditions"]["layer_top_m"] == 1000
+    assert data["conditions"]["valley_inversion_c"] == 5.0
     assert data["conditions"]["humidity_pct"] == 85.0
     assert data["conditions"]["wind_speed_kmh"] == 8.0
     assert data["conditions"]["pressure_hpa"] == 1015.0
     assert data["conditions"]["cloud_cover_low_pct"] == 55.0
     assert data["cloud_layer_viz"]["summit_altitude"] == 1500
     assert data["cloud_layer_viz"]["cloud_base"] == 800
-    assert len(data["cloud_layer_viz"]["pressure_levels"]) == 2
+    assert len(data["cloud_layer_viz"]["pressure_levels"]) == 3
 
 
 @pytest.mark.asyncio
@@ -198,7 +211,7 @@ async def test_score_meteo_indisponible_retourne_503(auth_override: None) -> Non
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
         side_effect=Exception("timeout"),
     )
@@ -260,9 +273,9 @@ async def test_get_score_appelle_track_score_calculated(auth_override: None) -> 
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
     patch_track = patch("app.api.v1.endpoints.score.track")
     with patch_peak, patch_weather, patch_track as mock_track:
@@ -300,9 +313,9 @@ async def test_get_score_persiste_une_prediction_et_expose_son_id(auth_override:
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
 
     app.dependency_overrides[get_db] = lambda: mock_db
@@ -335,7 +348,7 @@ async def test_score_week_returns_seven_days_and_nine_hours(auth_override: Async
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_week_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_week_forecast_area",
         new_callable=AsyncMock,
         return_value=MOCK_WEEK,
     )
@@ -417,7 +430,7 @@ async def test_score_week_returns_weather_unavailable(auth_override: AsyncMock) 
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_week_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_week_forecast_area",
         new_callable=AsyncMock,
         side_effect=Exception("timeout"),
     )
@@ -448,7 +461,7 @@ async def test_score_week_returns_generated_prediction_ids_if_persistence_fails(
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_week_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_week_forecast_area",
         new_callable=AsyncMock,
         return_value=MOCK_WEEK,
     )
@@ -599,16 +612,16 @@ async def test_score_week_rate_limit_also_applies_to_premium_user() -> None:
 
 @pytest.mark.asyncio
 async def test_score_cloud_base_none_est_expose_en_null(auth_override: None) -> None:
-    clear = WeatherData(**{**MOCK_WEATHER.__dict__, "cloud_base": None, "cloud_cover_low": 0.0})
+    clear = replace(MOCK_WEATHER, cloud_base=None, cloud_cover_low=0.0, pressure_levels=[])
     patch_peak = patch(
         "app.api.v1.endpoints.score.get_peak_by_id",
         new_callable=AsyncMock,
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=clear,
+        return_value=zone_of(clear),
     )
     mock_db = AsyncMock()
     mock_db.add = MagicMock()
@@ -639,7 +652,7 @@ async def test_score_donnee_critique_manquante_renvoie_503(auth_override: None) 
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
         side_effect=WeatherDataIncompleteError("cloud_cover_low"),
     )
@@ -673,7 +686,7 @@ async def test_score_week_marque_seule_la_cellule_incomplete_indisponible(
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_week_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_week_forecast_area",
         new_callable=AsyncMock,
         return_value=week,
     )
@@ -721,7 +734,7 @@ async def test_score_week_toute_la_semaine_indisponible_ne_persiste_rien(
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_week_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_week_forecast_area",
         new_callable=AsyncMock,
         return_value=week,
     )

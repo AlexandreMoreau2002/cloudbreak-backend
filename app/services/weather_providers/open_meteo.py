@@ -25,9 +25,13 @@ Story 11.3 — profil vertical :
 Zone : get_forecast_area / get_week_forecast_area interrogent le sommet et un anneau de 8 points
 à 8 km en UN appel (latitude=a,b,... longitude=a,b,... : la réponse est alors une liste).
 
+Story 11.4 — paire sommet + vallée : quand la vallée du sommet est déjà connue (cache de 30 jours
+côté service), get_forecast_area / get_week_forecast_area reçoivent `valley` et n'interrogent que
+2 points (sommet + vallée) au lieu de 9 : le poids Open-Meteo d'un appel passe de ~28 à ~6.
+
 Aucune valeur par défaut : une donnée utilisée par le calcul absente ou null lève
-WeatherDataIncompleteError (nom du champ), jamais un 0 ou un 5000 inventé. Seul
-temperature_2m, absent du calcul, est optionnel (None). Un horodatage manquant rend la
+WeatherDataIncompleteError (nom du champ), jamais un 0 ou un 5000 inventé. Seul cloud_cover,
+informatif et jamais lu par le score, est optionnel (None). Un horodatage manquant rend la
 cellule indisponible (champ « time »).
 
 Pourquoi Skew-T et non cloud_cover :
@@ -47,6 +51,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
+from app.domain.cloud_layer import is_saturated
 from app.domain.valley_profile import dew_point_magnus, is_underground, ring_points
 from app.domain.weather_types import (
     AreaPoint,
@@ -61,9 +66,8 @@ from app.domain.weather_types import (
 
 logger = logging.getLogger(__name__)
 
-# Seuils Skew-T pour la détection de la base des nuages
-CLOUD_RH_THRESHOLD = 88.0  # humidité relative minimale (%)
-CLOUD_DEWPOINT_SPREAD_MAX = 2.0  # T - Td maximal (°C) — air saturé
+# Les critères Skew-T d'un niveau saturé (HR >= 88 %, T - Td < 2 °C) vivent dans
+# app/domain/cloud_layer.py : la détection de la couche basse y est faite, sur la vallée.
 
 # Niveaux de pression retenus (story 11.3) — la couche de vallée est vers 1000-950 hPa
 # 1000 hPa ≈ 100-300m | 975 ≈ 330-500m | 950 ≈ 560-700m | 925 ≈ 800m | 900 ≈ 1000-1150m
@@ -86,14 +90,12 @@ class _LocationPayload:
 
 def _estimate_cloud_base_skewt(levels: list[PressureLevelData]) -> int | None:
     """
-    Estime la base des nuages via méthode Skew-T.
-    Scan bottom-up : premier niveau où RH >= 88% ET T-Td < 2°C.
+    Base du premier niveau saturé (champ informatif WeatherData.cloud_base).
+    Le score lit la couche complète (base et haut) via domain/cloud_layer.detect_low_layer.
     Retourne l'altitude MSL du niveau en mètres, ou None si aucun niveau n'est saturé.
     """
     for level in sorted(levels, key=lambda lv: lv.altitude_m):
-        rh_ok = level.relative_humidity >= CLOUD_RH_THRESHOLD
-        spread_ok = level.dew_point_spread < CLOUD_DEWPOINT_SPREAD_MAX
-        if rh_ok and spread_ok:
+        if is_saturated(level):
             return level.altitude_m
     return None
 
@@ -207,7 +209,7 @@ class OpenMeteoProvider(WeatherProvider):
             return float(raw_value)
 
         def optional_value(name: str) -> float | None:
-            """Champ non utilisé par le calcul : absent ou null donne None, jamais d'erreur."""
+            """Champ informatif (jamais lu par le score) : absent ou null donne None."""
             try:
                 return value(name)
             except WeatherDataIncompleteError:
@@ -234,14 +236,12 @@ class OpenMeteoProvider(WeatherProvider):
                 )
             )
 
-        temperature_2m = optional_value("temperature_2m")
+        temperature_2m = value("temperature_2m")
         humidity_2m = value("relative_humidity_2m")
-        dew_point_2m: float | None = None
-        if temperature_2m is not None:
-            try:
-                dew_point_2m = dew_point_magnus(temperature_2m, humidity_2m)
-            except ValueError:
-                dew_point_2m = None
+        try:
+            dew_point_2m = dew_point_magnus(temperature_2m, humidity_2m)
+        except ValueError:
+            raise WeatherDataIncompleteError("relative_humidity_2m") from None
 
         return WeatherData(
             cloud_base=_estimate_cloud_base_skewt(pressure_levels),
@@ -251,12 +251,12 @@ class OpenMeteoProvider(WeatherProvider):
             temperature_850hpa=value("temperature_850hPa"),
             temperature_925hpa=value("temperature_925hPa"),
             pressure=value("surface_pressure"),
+            pressure_msl=value("pressure_msl"),
+            dew_point_2m=dew_point_2m,
             cloud_cover_low=value("cloud_cover_low"),
             month=date_type.fromisoformat(date).month,
             pressure_levels=pressure_levels,
-            pressure_msl=optional_value("pressure_msl"),
             cloud_cover=optional_value("cloud_cover"),
-            dew_point_2m=dew_point_2m,
         )
 
     @classmethod
@@ -337,14 +337,18 @@ class OpenMeteoProvider(WeatherProvider):
 
     @classmethod
     def _usable_area(
-        cls, coordinates: Sequence[tuple[float, float]], payloads: list[_LocationPayload]
+        cls,
+        coordinates: Sequence[tuple[float, float]],
+        payloads: list[_LocationPayload],
+        strict: bool = False,
     ) -> tuple[list[AreaPoint], list[_LocationPayload]]:
         """Points de la zone avec l'altitude DEM de la réponse, et leurs réponses alignées.
 
         L'altitude du sommet est requise (filtre de ses niveaux) : absente, la zone lève
         WeatherDataIncompleteError("elevation"). Une maille de l'anneau sans altitude
         exploitable est écartée : elle ne peut ni filtrer ses niveaux ni concourir à la vallée,
-        et les autres mailles suffisent.
+        et les autres mailles suffisent. En mode `strict` (paire sommet + vallée), aucune maille
+        n'est écartée : la vallée est déjà choisie, son altitude manquante lève l'erreur.
         """
         points: list[AreaPoint] = []
         kept: list[_LocationPayload] = []
@@ -354,7 +358,7 @@ class OpenMeteoProvider(WeatherProvider):
             try:
                 elevation_m = cls._elevation_m(payload.elevation)
             except WeatherDataIncompleteError:
-                if position == 0:
+                if strict or position == 0:
                     raise
                 logger.warning(
                     "area_point_without_elevation",
@@ -366,23 +370,57 @@ class OpenMeteoProvider(WeatherProvider):
         return points, kept
 
     @staticmethod
-    def _area_coordinates(lat: float, lng: float) -> list[tuple[float, float]]:
-        return [(lat, lng), *ring_points(lat, lng)]
+    def _area_coordinates(
+        lat: float, lng: float, valley: AreaPoint | None = None
+    ) -> list[tuple[float, float]]:
+        """Sommet + anneau, ou seulement sommet + vallée connue (un point si c'est le sommet)."""
+        if valley is None:
+            return [(lat, lng), *ring_points(lat, lng)]
+        if (valley.lat, valley.lng) == (lat, lng):
+            return [(lat, lng)]
+        return [(lat, lng), (valley.lat, valley.lng)]
+
+    async def _area_payloads(
+        self,
+        lat: float,
+        lng: float,
+        start_date: str,
+        end_date: str,
+        valley: AreaPoint | None,
+    ) -> tuple[list[AreaPoint], list[_LocationPayload]]:
+        """Points et réponses de la zone ; avec `valley`, toujours [sommet, vallée] (indice 1).
+
+        Quand la vallée est le sommet lui-même, un seul point est demandé et dupliqué : l'appelant
+        lit toujours la vallée à l'indice 1.
+        """
+        coordinates = self._area_coordinates(lat, lng, valley)
+        payloads = await self._get_location_payloads(
+            coordinates, start_date, end_date, timeout=AREA_REQUEST_TIMEOUT_S
+        )
+        points, payloads = self._usable_area(coordinates, payloads, strict=valley is not None)
+        if valley is not None and len(points) == 1:
+            points = [points[0], points[0]]
+            payloads = [payloads[0], payloads[0]]
+        return points, payloads
 
     async def get_forecast_area(
-        self, lat: float, lng: float, date: str, hour: int = 6
+        self,
+        lat: float,
+        lng: float,
+        date: str,
+        hour: int = 6,
+        valley: AreaPoint | None = None,
     ) -> ForecastArea:
         """Une heure pour le sommet et l'anneau de 8 points à 8 km, en un seul appel.
 
         L'altitude du sommet est requise : sans elle, WeatherDataIncompleteError("elevation").
         Une maille de l'anneau sans altitude est écartée de la zone. Une maille dont une autre
         donnée critique manque devient UnavailableWeather.
+
+        Avec `valley` (vallée déjà connue), seuls le sommet et la vallée sont interrogés ; les
+        points renvoyés sont [sommet, vallée] et toute altitude manquante lève l'erreur.
         """
-        coordinates = self._area_coordinates(lat, lng)
-        payloads = await self._get_location_payloads(
-            coordinates, date, date, timeout=AREA_REQUEST_TIMEOUT_S
-        )
-        points, payloads = self._usable_area(coordinates, payloads)
+        points, payloads = await self._area_payloads(lat, lng, date, date, valley)
         weather = [
             self._cell(payload, self._hourly_indexes(payload.hourly), date, hour)
             for payload in payloads
@@ -395,14 +433,14 @@ class OpenMeteoProvider(WeatherProvider):
         lng: float,
         start_date: str,
         hours: tuple[int, ...],
+        valley: AreaPoint | None = None,
     ) -> WeekForecastArea:
-        """Les heures utiles de sept jours pour toute la zone, depuis une seule réponse."""
+        """Les heures utiles de sept jours pour toute la zone, depuis une seule réponse.
+
+        Même règle `valley` que get_forecast_area.
+        """
         days = self._week_days(start_date)
-        coordinates = self._area_coordinates(lat, lng)
-        payloads = await self._get_location_payloads(
-            coordinates, start_date, days[-1], timeout=AREA_REQUEST_TIMEOUT_S
-        )
-        points, payloads = self._usable_area(coordinates, payloads)
+        points, payloads = await self._area_payloads(lat, lng, start_date, days[-1], valley)
         all_indexes = [self._hourly_indexes(payload.hourly) for payload in payloads]
         cells = {
             day: {

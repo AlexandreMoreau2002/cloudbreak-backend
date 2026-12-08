@@ -8,31 +8,8 @@ from app.domain.score_context import (
     get_score_label_code,
 )
 from app.domain.score import ScoreConditions, ScoreResult
-from app.domain.weather_types import PressureLevelData, WeatherData
-
-
-def weather(
-    *,
-    cloud_base: int = 1000,
-    humidity: float = 85.0,
-    wind_speed: float = 10.0,
-    temperature_925hpa: float = 5.0,
-    temperature_850hpa: float = 8.0,
-    pressure: float = 1018.0,
-    cloud_cover_low: float = 70.0,
-    month: int = 3,
-) -> WeatherData:
-    return WeatherData(
-        cloud_base=cloud_base,
-        humidity=humidity,
-        wind_speed=wind_speed,
-        temperature_2m=10.0,
-        temperature_850hpa=temperature_850hpa,
-        temperature_925hpa=temperature_925hpa,
-        pressure=pressure,
-        cloud_cover_low=cloud_cover_low,
-        month=month,
-    )
+from app.domain.weather_types import PressureLevelData
+from tests.weather_helpers import make_weather as weather
 
 
 def result(
@@ -45,6 +22,8 @@ def result(
     wind_score: float = 0.5,
     inversion_score: float = 0.5,
     pressure_score: float = 0.5,
+    layer_top: int | None = None,
+    inversion_delta_c: float | None = 1.0,
 ) -> ScoreResult:
     return cast(
         ScoreResult,
@@ -52,6 +31,11 @@ def result(
             "score": score,
             "verdict": verdict,
             "cloud_base": cloud_base,
+            "layer_top": cloud_base if layer_top is None else layer_top,
+            "summit_emerges": False,
+            "ground_fog": False,
+            "inversion_delta_c": inversion_delta_c,
+            "valley_inversion_c": 1.0,
             "conditions": cast(
                 ScoreConditions,
                 {
@@ -82,20 +66,16 @@ def test_context_payload_none_overcast_summit() -> None:
     ) == ("score.context.none.overcast_summit", {})
 
 
-def test_context_payload_high_branches() -> None:
-    stable = _context_payload(
-        result(score=84, verdict="high", cloud_base=700),
-        weather(cloud_base=700, temperature_925hpa=3.0, temperature_850hpa=8.0),
+def test_context_payload_high_branch() -> None:
+    summit_emerges = _context_payload(
+        result(score=84, verdict="high", cloud_base=300, layer_top=925),
+        weather(),
         peak_altitude=1500,
     )
-    assert stable == ("score.context.high.stable_window", {"cloud_base_gap_m": 800})
-
-    favorable = _context_payload(
-        result(score=84, verdict="high", cloud_base=700),
-        weather(cloud_base=700, temperature_925hpa=8.0, temperature_850hpa=7.0),
-        peak_altitude=1500,
+    assert summit_emerges == (
+        "score.context.high.summit_emerges",
+        {"layer_top_m": 925, "margin_m": 575},
     )
-    assert favorable == ("score.context.high.favorable_window", {})
 
 
 def test_context_payload_medium_branches() -> None:
@@ -109,8 +89,9 @@ def test_context_payload_medium_branches() -> None:
             wind_score=0.7,
             inversion_score=0.0,
             pressure_score=0.6,
+            inversion_delta_c=0.0,
         ),
-        weather(cloud_base=900, temperature_925hpa=7.0, temperature_850hpa=7.0),
+        weather(cloud_base=900),
         peak_altitude=1500,
     ) == ("score.context.medium.no_inversion", {})
 
@@ -255,15 +236,10 @@ def test_build_score_presentation_includes_vertical_profile_and_window() -> None
             inversion_score=0.7,
             pressure_score=0.6,
         ),
-        weather=WeatherData(
+        valley=weather(
             cloud_base=900,
-            humidity=85.0,
-            wind_speed=10.0,
-            temperature_2m=10.0,
             temperature_850hpa=7.0,
             temperature_925hpa=6.0,
-            pressure=1018.0,
-            cloud_cover_low=70.0,
             month=7,
             pressure_levels=[
                 PressureLevelData(

@@ -125,7 +125,7 @@ def _redis(claim_results=None):
 def _weather(raises=False):
     service = AsyncMock()
     if raises:
-        service.get_forecast.side_effect = RuntimeError("provider down")
+        service.get_forecast_area.side_effect = RuntimeError("provider down")
     return service
 
 
@@ -235,14 +235,14 @@ async def test_peak_is_scored_once_even_with_several_users() -> None:
             date=DATE,
             send=AsyncMock(return_value=True),
         )
-    assert weather.get_forecast.await_count == 1
+    assert weather.get_forecast_area.await_count == 1
     assert summary.peaks_scored == 1 and summary.alerts_sent == 2
 
 
 @pytest.mark.asyncio
 async def test_weather_failure_on_one_peak_does_not_block_others() -> None:
     weather = AsyncMock()
-    weather.get_forecast.side_effect = [RuntimeError("down"), object()]
+    weather.get_forecast_area.side_effect = [RuntimeError("down"), MagicMock()]
     candidates = [Candidate(_user("u1"), _peak("p1")), Candidate(_user("u2"), _peak("p2"))]
     with _score():
         summary = await process_candidates(
@@ -290,14 +290,14 @@ class _ConcurrencyProbeWeather:
         self.peak = 0
         self.failing_lat = failing_lat
 
-    async def get_forecast(self, lat: float, lng: float, date: str, hour: int):
+    async def get_forecast_area(self, lat: float, lng: float, date: str, hour: int):
         self.current += 1
         self.peak = max(self.peak, self.current)
         try:
             await asyncio.sleep(0.01)
             if lat == self.failing_lat:
                 raise RuntimeError("down")
-            return object()
+            return MagicMock()
         finally:
             self.current -= 1
 
@@ -427,7 +427,25 @@ async def test_forecast_is_requested_for_the_peak_target_date_at_6h() -> None:
             date=DATE,
             send=AsyncMock(return_value=True),
         )
-    weather.get_forecast.assert_awaited_once_with(lat=44.8, lng=5.5, date=DATE, hour=6)
+    weather.get_forecast_area.assert_awaited_once_with(lat=44.8, lng=5.5, date=DATE, hour=6)
+
+
+@pytest.mark.asyncio
+async def test_peak_is_scored_on_the_zone_summit_and_valley() -> None:
+    """Story 11.4 : le score d'alerte lit le sommet ET la vallée, jamais le sommet seul."""
+    weather = _weather()
+    with _score() as calculate:
+        await process_candidates(
+            [Candidate(_user(), _peak())],
+            redis=_redis(),
+            weather_service=weather,
+            date=DATE,
+            send=AsyncMock(return_value=True),
+        )
+    zone = weather.get_forecast_area.return_value
+    args = calculate.call_args.args
+    assert args[0] is zone.summit
+    assert args[1] is zone.valley
 
 
 def _many(n: int):

@@ -6,40 +6,28 @@ from app.domain.score_context import (
     ScoreConditions,
     ScoreResult,
 )
-from app.domain.weather_types import WeatherData
+from tests.weather_helpers import make_weather as weather
 
 
-def weather(
+def medium_result(
+    conditions: ScoreConditions,
+    score: int = 55,
     *,
-    cloud_base: int = 1000,
-    humidity: float = 85.0,
-    wind_speed: float = 10.0,
-    temperature_925hpa: float = 5.0,
-    temperature_850hpa: float = 8.0,
-    pressure: float = 1018.0,
-    cloud_cover_low: float = 70.0,
-    month: int = 3,
-) -> WeatherData:
-    return WeatherData(
-        cloud_base=cloud_base,
-        humidity=humidity,
-        wind_speed=wind_speed,
-        temperature_2m=10.0,
-        temperature_850hpa=temperature_850hpa,
-        temperature_925hpa=temperature_925hpa,
-        pressure=pressure,
-        cloud_cover_low=cloud_cover_low,
-        month=month,
-    )
-
-
-def medium_result(conditions: ScoreConditions, score: int = 55) -> ScoreResult:
+    layer_top: int | None = 1000,
+    inversion_delta_c: float | None = 1.0,
+    ground_fog: bool = False,
+) -> ScoreResult:
     return cast(
         ScoreResult,
         {
             "score": score,
             "verdict": "medium",
             "cloud_base": 1000,
+            "layer_top": layer_top,
+            "summit_emerges": False,
+            "ground_fog": ground_fog,
+            "inversion_delta_c": inversion_delta_c,
+            "valley_inversion_c": 1.0,
             "conditions": conditions,
         },
     )
@@ -56,14 +44,58 @@ def test_medium_context_no_inversion() -> None:
                 "inversion_score": 0.1,
                 "pressure_score": 0.5,
             },
-        )
+        ),
+        inversion_delta_c=-1.0,
     )
 
     assert _context_payload(
         result,
-        weather(temperature_925hpa=8.0, temperature_850hpa=7.0),
+        weather(),
         peak_altitude=1500,
     ) == ("score.context.medium.no_inversion", {})
+
+
+def test_medium_context_no_inversion_when_the_valley_has_none() -> None:
+    result = medium_result(
+        cast(
+            ScoreConditions,
+            {
+                "cloud_base_score": 0.8,
+                "humidity_score": 0.7,
+                "wind_score": 0.6,
+                "inversion_score": 0.1,
+                "pressure_score": 0.5,
+            },
+        )
+    )
+    result["valley_inversion_c"] = -1.0
+
+    assert _context_payload(result, weather(), peak_altitude=1500) == (
+        "score.context.medium.no_inversion",
+        {},
+    )
+
+
+def test_medium_context_ground_fog() -> None:
+    result = medium_result(
+        cast(
+            ScoreConditions,
+            {
+                "cloud_base_score": 0.0,
+                "humidity_score": 0.7,
+                "wind_score": 0.9,
+                "inversion_score": 0.8,
+                "pressure_score": 0.5,
+            },
+        ),
+        layer_top=None,
+        ground_fog=True,
+    )
+
+    assert _context_payload(result, weather(), peak_altitude=1500) == (
+        "score.context.medium.ground_fog",
+        {},
+    )
 
 
 def test_medium_context_cloud_base_close() -> None:
@@ -77,12 +109,13 @@ def test_medium_context_cloud_base_close() -> None:
                 "inversion_score": 0.8,
                 "pressure_score": 0.5,
             },
-        )
+        ),
+        layer_top=1400,
     )
 
     assert _context_payload(
         result,
-        weather(cloud_base=1400),
+        weather(cloud_base=400),
         peak_altitude=1500,
     ) == ("score.context.medium.cloud_base_close", {"cloud_base_gap_m": 100})
 
@@ -136,6 +169,11 @@ def test_none_context_overcast_summit() -> None:
             "score": 0,
             "verdict": "none",
             "cloud_base": 0,
+            "layer_top": 0,
+            "summit_emerges": False,
+            "ground_fog": False,
+            "inversion_delta_c": 1.0,
+            "valley_inversion_c": 1.0,
             "conditions": cast(ScoreConditions, {}),
         },
     )
@@ -147,13 +185,18 @@ def test_none_context_overcast_summit() -> None:
     ) == ("score.context.none.overcast_summit", {})
 
 
-def test_high_context_favorable_window() -> None:
+def test_high_context_summit_emerges() -> None:
     result = cast(
         ScoreResult,
         {
             "score": 82,
             "verdict": "high",
-            "cloud_base": 700,
+            "cloud_base": 300,
+            "layer_top": 925,
+            "summit_emerges": True,
+            "ground_fog": False,
+            "inversion_delta_c": 1.0,
+            "valley_inversion_c": 1.0,
             "conditions": cast(
                 ScoreConditions,
                 {
@@ -169,9 +212,9 @@ def test_high_context_favorable_window() -> None:
 
     assert _context_payload(
         result,
-        weather(temperature_925hpa=9.0, temperature_850hpa=8.0),
+        weather(),
         peak_altitude=1500,
-    ) == ("score.context.high.favorable_window", {})
+    ) == ("score.context.high.summit_emerges", {"layer_top_m": 925, "margin_m": 575})
 
 
 def test_low_context_humidity_pressure_cloud_base_and_fallback() -> None:
@@ -181,6 +224,11 @@ def test_low_context_humidity_pressure_cloud_base_and_fallback() -> None:
             "score": 30,
             "verdict": "low",
             "cloud_base": 900,
+            "layer_top": 900,
+            "summit_emerges": False,
+            "ground_fog": False,
+            "inversion_delta_c": 1.0,
+            "valley_inversion_c": 1.0,
             "conditions": cast(
                 ScoreConditions,
                 {
@@ -199,6 +247,11 @@ def test_low_context_humidity_pressure_cloud_base_and_fallback() -> None:
             "score": 30,
             "verdict": "low",
             "cloud_base": 900,
+            "layer_top": 900,
+            "summit_emerges": False,
+            "ground_fog": False,
+            "inversion_delta_c": 1.0,
+            "valley_inversion_c": 1.0,
             "conditions": cast(
                 ScoreConditions,
                 {
@@ -216,7 +269,12 @@ def test_low_context_humidity_pressure_cloud_base_and_fallback() -> None:
         {
             "score": 30,
             "verdict": "low",
-            "cloud_base": 900,
+            "cloud_base": 400,
+            "layer_top": 1450,
+            "summit_emerges": False,
+            "ground_fog": False,
+            "inversion_delta_c": 1.0,
+            "valley_inversion_c": 1.0,
             "conditions": cast(
                 ScoreConditions,
                 {
@@ -235,6 +293,11 @@ def test_low_context_humidity_pressure_cloud_base_and_fallback() -> None:
             "score": 25,
             "verdict": "low",
             "cloud_base": 900,
+            "layer_top": 900,
+            "summit_emerges": False,
+            "ground_fog": False,
+            "inversion_delta_c": 1.0,
+            "valley_inversion_c": 1.0,
             "conditions": cast(
                 ScoreConditions,
                 {
@@ -260,7 +323,7 @@ def test_low_context_humidity_pressure_cloud_base_and_fallback() -> None:
     ) == ("score.context.low.pressure_too_low", {})
     assert _context_payload(
         cloud_base_result,
-        weather(cloud_base=1450),
+        weather(cloud_base=400),
         peak_altitude=1500,
     ) == ("score.context.low.cloud_base_too_high", {})
     assert _context_payload(
@@ -275,6 +338,11 @@ def test_low_context_humidity_pressure_cloud_base_and_fallback() -> None:
             "score": 10,
             "verdict": "low",
             "cloud_base": 900,
+            "layer_top": 900,
+            "summit_emerges": False,
+            "ground_fog": False,
+            "inversion_delta_c": 1.0,
+            "valley_inversion_c": 1.0,
             "conditions": cast(
                 ScoreConditions,
                 {

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch, MagicMock
 from datetime import UTC, datetime
 
 from app.main import app
+from tests.weather_helpers import zone_of
 from app.db.session import get_db
 from app.core.dependencies import get_redis, get_current_user
 from app.domain.weather_types import PressureLevelData, WeatherData
@@ -40,6 +41,8 @@ MOCK_WEATHER = WeatherData(
     temperature_850hpa=9.0,
     temperature_925hpa=5.0,
     pressure=1015.0,
+    pressure_msl=1015.0,
+    dew_point_2m=2.0,
     cloud_cover_low=55.0,
     month=10,
     pressure_levels=[
@@ -51,6 +54,13 @@ MOCK_WEATHER = WeatherData(
             dew_point_spread=1.0,
         ),
         PressureLevelData(
+            pressure_hpa=900,
+            altitude_m=1000,
+            temperature_c=7.0,
+            relative_humidity=70.0,
+            dew_point_spread=4.0,
+        ),
+        PressureLevelData(
             pressure_hpa=850,
             altitude_m=1500,
             temperature_c=9.0,
@@ -59,6 +69,7 @@ MOCK_WEATHER = WeatherData(
         ),
     ],
 )
+MOCK_ZONE = zone_of(MOCK_WEATHER)
 
 
 @pytest.mark.asyncio
@@ -87,9 +98,9 @@ async def test_feature_score_puis_validation_terrain() -> None:
         return_value=MOCK_PEAK,
     )
     patch_weather = patch(
-        "app.api.v1.endpoints.score.weather_service.get_forecast",
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
         new_callable=AsyncMock,
-        return_value=MOCK_WEATHER,
+        return_value=MOCK_ZONE,
     )
     patch_subscription = patch(
         "app.core.dependencies.get_user_subscription",

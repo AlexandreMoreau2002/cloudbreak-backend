@@ -15,6 +15,8 @@ def test_score_response_supports_region_and_context_codes() -> None:
         optimal_window_end="08:00",
         sunrise="06:42",
         stability_hours=36,
+        horizon_days=4,
+        forecast_reliability="trend",
         conditions={
             "cloud_base_score": 1.0,
             "humidity_score": 0.9,
@@ -43,6 +45,8 @@ def test_score_response_supports_region_and_context_codes() -> None:
 
     assert payload.peak_region == "Massif du Vercors"
     assert payload.context_code == "score.context.high.stable_window"
+    assert payload.horizon_days == 4
+    assert payload.forecast_reliability == "trend"
 
 
 def test_week_score_response_keeps_dates_and_integer_hours() -> None:
@@ -56,6 +60,8 @@ def test_week_score_response_keeps_dates_and_integer_hours() -> None:
             "peak_slug": "moucherotte",
             "prediction_id": "pred-uuid-1",
             "stability_hours": 36,
+            "horizon_days": 0,
+            "forecast_reliability": "full",
             "conditions": {
                 "cloud_base_score": 1.0,
                 "humidity_score": 0.9,
@@ -93,6 +99,8 @@ def _minimal_score_payload(**overrides: object) -> dict:
         "peak_slug": "moucherotte",
         "prediction_id": "pred-uuid-1",
         "stability_hours": 8,
+        "horizon_days": 1,
+        "forecast_reliability": "full",
         "conditions": {
             "cloud_base_score": 0.0,
             "humidity_score": 0.0,
@@ -178,3 +186,11 @@ def test_week_cell_without_available_is_rejected() -> None:
 
     with pytest.raises(ValidationError):
         WeekScoreResponse.model_validate({"by_date": {"2026-12-06": {6: payload}}})
+
+
+def test_forecast_reliability_only_accepts_full_or_trend() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ScoreResponse.model_validate(_minimal_score_payload(forecast_reliability="uncertain"))

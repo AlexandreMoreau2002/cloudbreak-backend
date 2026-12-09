@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from app.domain.forecast_horizon import ForecastReliability
+
 
 class PressureLevelSchema(BaseModel):
     pressure_hpa: int = Field(description="Niveau de pression en hPa")
@@ -96,6 +98,18 @@ class ScoreResponse(BaseModel):
         description="Heure estimée du lever du soleil (HH:MM local)",
     )
     stability_hours: int = Field(description="Stabilité estimée de la prévision en heures")
+    horizon_days: int = Field(
+        description=(
+            "Écart en jours calendaires Europe/Paris entre aujourd'hui et la date demandée "
+            "(0 = aujourd'hui, négatif pour un jour passé)"
+        )
+    )
+    forecast_reliability: ForecastReliability = Field(
+        description=(
+            "full jusqu'à J+2 inclus ; trend au-delà : le verdict reste celui de la formule mais "
+            "n'est qu'une tendance, l'app avertit (story 12.6)"
+        )
+    )
     conditions: ScoreConditionsSchema
     cloud_layer_viz: ScoreCloudLayerVizSchema
     peak_name: str

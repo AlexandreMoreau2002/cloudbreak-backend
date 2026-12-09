@@ -137,6 +137,17 @@ def test_seuil_mep_lu_sur_le_test_et_le_direct_seulement() -> None:
     assert "test J+0 non atteint" in text and "direct J+1 atteint" in text
 
 
+def test_seuil_mep_historique_du_test_seulement() -> None:
+    slots = [slot("2026-01-10", SEA), slot("2026-12-10", SEA)]
+    rows = [
+        row("2026-01-10", "high"),  # test, relevé historique : proche de J+0
+        row("2026-12-10", "high"),  # direct, relevé historique : ne décide rien
+        row("2026-12-10", "low", horizon=2),  # direct, vraie prévision J+2
+    ]
+    _, structured = truth_metrics.truth_report(truth_metrics.join(slots, rows, COORDS))
+    assert structured["release"] == {"direct J+2": False, "test historique (≈ J+0)": True}
+
+
 def test_seuil_mep_sans_jeu_de_decision() -> None:
     text, structured = truth_metrics.truth_report(items())
     assert structured["release"] == {}

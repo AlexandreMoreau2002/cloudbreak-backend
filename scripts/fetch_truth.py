@@ -14,7 +14,9 @@ Un fichier déjà présent n'est sauté que s'il a été écrit après `complete
 période est close et publiée (fin de période plus délai de publication) ; sinon il est
 retéléchargé, tout comme avec --refresh. Une période encore ouverte est donc retéléchargée à
 chaque passage. Le début du contenu est vérifié (`header`) avant toute écriture, et un `.csv.gz`
-est toujours écrit compressé. Pause de 5 s entre deux téléchargements.
+est toujours écrit compressé. Pause de 5 s entre deux téléchargements. Un téléchargement en
+échec est journalisé sans arrêter les autres, et le code de sortie vaut alors 1. Le fichier
+Météo-France ne couvre que 2025-2026 : une période hors de ces années est refusée.
 """
 
 import io
@@ -27,8 +29,8 @@ from typing import Any
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
 from collections.abc import Callable, Sequence
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 from replay.basins import DEFAULT_BASINS, METEOFRANCE, TRUTH_DIR, Basin, load_basins
@@ -41,6 +43,7 @@ METEOFRANCE_URL = (
     "H_{department}_{period}.csv.gz"
 )
 METEOFRANCE_PERIOD = "latest-2025-2026"
+METEOFRANCE_YEARS = (2025, 2026)  # années couvertes par ce fichier : à suivre au changement d'année
 METEOSWISS_URL = (
     "https://data.geo.admin.ch/ch.meteoschweiz.ogd-smn/{abbr}/ogd-smn_{abbr}_h_{period}.csv"
 )
@@ -163,33 +166,43 @@ def _check_content(download: Download, content: bytes) -> None:
         raise ValueError(f"contenu inattendu pour {download.url} : {content[:80]!r}")
 
 
+def fetch_one(download: Download, get: Callable[..., Any]) -> None:
+    """Un téléchargement vérifié, écrit atomiquement via un fichier `.part`."""
+    params = list(download.params) or None
+    response = get(download.url, params=params, timeout=120.0, follow_redirects=True)
+    response.raise_for_status()
+    content = response.content
+    _check_content(download, content)
+    if download.path.name.endswith(".gz") and not content.startswith(GZIP_MAGIC):
+        content = gzip.compress(content)
+    download.path.parent.mkdir(parents=True, exist_ok=True)
+    partial = download.path.with_name(download.path.name + ".part")
+    partial.write_bytes(content)
+    partial.replace(download.path)
+
+
 def fetch(
     downloads: Sequence[Download],
     refresh: bool,
     get: Callable[..., Any],
     sleep: Callable[[float], None],
-) -> tuple[int, int]:
-    """(téléchargés, ignorés) ; écriture atomique via un fichier `.part`."""
-    fetched = skipped = 0
+) -> tuple[int, int, int]:
+    """(téléchargés, ignorés, en échec) ; un échec est journalisé et n'arrête pas les autres."""
+    fetched = skipped = failed = 0
     for download in downloads:
         if download.path.exists() and not refresh and _is_fresh(download):
             skipped += 1
             continue
-        if fetched:
+        if fetched or failed:
             sleep(PAUSE_SECONDS)
-        params = list(download.params) or None
-        response = get(download.url, params=params, timeout=120.0, follow_redirects=True)
-        response.raise_for_status()
-        content = response.content
-        _check_content(download, content)
-        if download.path.name.endswith(".gz") and not content.startswith(GZIP_MAGIC):
-            content = gzip.compress(content)
-        download.path.parent.mkdir(parents=True, exist_ok=True)
-        partial = download.path.with_name(download.path.name + ".part")
-        partial.write_bytes(content)
-        partial.replace(download.path)
+        try:
+            fetch_one(download, get)
+        except (httpx.HTTPError, ValueError, OSError) as error:
+            failed += 1
+            logger.error("truth_download_failed", extra={"url": download.url, "error": str(error)})
+            continue
         fetched += 1
-    return fetched, skipped
+    return fetched, skipped, failed
 
 
 def main(
@@ -210,10 +223,20 @@ def main(
         parser.error("la date de fin précède la date de début")
     current = today or datetime.now(PARIS).date()
     _, basins = load_basins(args.basins)
+    first, last = METEOFRANCE_YEARS
+    meteofrance = any(basin.station.source == METEOFRANCE for basin in basins)
+    if meteofrance and (start.year < first or end.year > last):
+        parser.error(
+            f"le fichier Météo-France {METEOFRANCE_PERIOD} ne couvre que {first}-{last} : "
+            "mettre à jour METEOFRANCE_PERIOD et METEOFRANCE_YEARS"
+        )
     downloads = plan_downloads(basins, start, end, current, args.truth_dir)
-    fetched, skipped = fetch(downloads, args.refresh, get or httpx.get, sleep or time.sleep)
-    sys.stdout.write(f"{fetched} téléchargés, {skipped} déjà présents, dans {args.truth_dir}\n")
-    return 0
+    fetched, skipped, failed = fetch(downloads, args.refresh, get or httpx.get, sleep or time.sleep)
+    sys.stdout.write(
+        f"{fetched} téléchargés, {skipped} déjà présents, {failed} en échec, "
+        f"dans {args.truth_dir}\n"
+    )
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

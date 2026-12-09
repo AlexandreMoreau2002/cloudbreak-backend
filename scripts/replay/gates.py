@@ -43,7 +43,8 @@ def gate_of(summit: WeatherData, valley: WeatherData, peak_altitude: int, verdic
     caps = []
     if inversion_absent(layer.inversion_c, valley_inversion_c):
         caps.append("C_pas_inversion")
-    if layer.top_m is None or layer.top_m > peak_altitude - HIGH_MIN_MARGIN_BELOW_SUMMIT:
+    # haut inconnu (brouillard au sol) : le domaine n'applique pas ce plafond
+    if layer.top_m is not None and layer.top_m > peak_altitude - HIGH_MIN_MARGIN_BELOW_SUMMIT:
         caps.append("C_marge_D4")
     if valley.cloud_cover_low < HIGH_MIN_LOW_CLOUD_COVER:
         caps.append("C_vallee_moins_de_55")

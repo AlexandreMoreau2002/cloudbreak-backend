@@ -68,7 +68,7 @@ def test_plafonds_cumules(with_layer: Callable[[LowLayer | None], None]) -> None
 
 def test_brouillard_sans_haut_de_couche(with_layer: Callable[[LowLayer | None], None]) -> None:
     with_layer(layer(kind="ground_fog", top=None))
-    assert gates.gate_of(weather(10.0), weather(), PEAK, "medium") == "C_marge_D4"
+    assert gates.gate_of(weather(10.0), weather(), PEAK, "medium") == gates.RAW_SCORE
 
 
 def test_score_brut_sous_le_seuil(with_layer: Callable[[LowLayer | None], None]) -> None:

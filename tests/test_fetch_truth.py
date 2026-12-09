@@ -8,6 +8,7 @@ from pathlib import Path
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -85,10 +86,10 @@ def test_fetch_reprise_pause_et_refresh(tmp_path: Path) -> None:
     new = make(tmp_path / "sub" / "c.csv")
     response = MagicMock(content=CSV)
     get, sleep = MagicMock(return_value=response), MagicMock()
-    assert fetch_truth.fetch([fresh, open_, new], False, get, sleep) == (2, 1)
+    assert fetch_truth.fetch([fresh, open_, new], False, get, sleep) == (2, 1, 0)
     assert fresh.path.read_text() == "ancien" and open_.path.read_bytes() == CSV
     assert new.path.read_bytes() == CSV and sleep.call_count == 1
-    assert fetch_truth.fetch([fresh], True, get, sleep) == (1, 0)
+    assert fetch_truth.fetch([fresh], True, get, sleep) == (1, 0, 0)
 
 
 def test_fichier_ecrit_avant_la_cloture_est_retelecharge(tmp_path: Path) -> None:
@@ -100,22 +101,22 @@ def test_fichier_ecrit_avant_la_cloture_est_retelecharge(tmp_path: Path) -> None
     november.path.write_text("tronque")
     set_mtime(november.path, datetime(2026, 11, 27, 12, tzinfo=UTC))
     get = MagicMock(return_value=MagicMock(content=CSV))
-    assert fetch_truth.fetch([november], False, get, MagicMock()) == (1, 0)
+    assert fetch_truth.fetch([november], False, get, MagicMock()) == (1, 0, 0)
     assert november.path.read_bytes() == CSV
     set_mtime(november.path, datetime(2026, 12, 1, 3, tzinfo=UTC))
-    assert fetch_truth.fetch([november], False, get, MagicMock()) == (0, 1)
+    assert fetch_truth.fetch([november], False, get, MagicMock()) == (0, 1, 0)
 
 
 def test_reponse_inattendue_leve_sans_rien_ecrire(tmp_path: Path) -> None:
     download = make(tmp_path / "sub" / "a.csv")
     get = MagicMock(return_value=MagicMock(content=b"<html>Erreur</html>"))
     with pytest.raises(ValueError, match="https://x"):
-        fetch_truth.fetch([download], False, get, MagicMock())
+        fetch_truth.fetch_one(download, get)
     assert not (tmp_path / "sub" / "a.csv").exists()
     assert not (tmp_path / "sub" / "a.csv.part").exists()
     empty = MagicMock(content=b"")
     with pytest.raises(ValueError):
-        fetch_truth.fetch([download], False, MagicMock(return_value=empty), MagicMock())
+        fetch_truth.fetch_one(download, MagicMock(return_value=empty))
 
 
 def test_csv_gz_brut_est_compresse_et_gzip_garde(tmp_path: Path) -> None:
@@ -133,13 +134,45 @@ def test_csv_gz_brut_est_compresse_et_gzip_garde(tmp_path: Path) -> None:
     bad = make(tmp_path / "bad.csv.gz", header=b"NUM_POSTE;")
     get = MagicMock(return_value=MagicMock(content=gzip.compress(b"<html>")))
     with pytest.raises(ValueError):
-        fetch_truth.fetch([bad], False, get, MagicMock())
+        fetch_truth.fetch_one(bad, get)
+
+
+def test_un_echec_n_arrete_pas_les_autres(tmp_path: Path) -> None:
+    broken, ok = make(tmp_path / "a.csv"), make(tmp_path / "b.csv")
+    error = httpx.HTTPStatusError("503", request=MagicMock(), response=MagicMock())
+    failing = MagicMock(raise_for_status=MagicMock(side_effect=error))
+    get, sleep = MagicMock(side_effect=[failing, MagicMock(content=CSV)]), MagicMock()
+    assert fetch_truth.fetch([broken, ok], False, get, sleep) == (1, 0, 1)
+    assert not broken.path.exists() and ok.path.read_bytes() == CSV
+    sleep.assert_called_once_with(fetch_truth.PAUSE_SECONDS)
+
+
+def test_main_sort_en_erreur_si_un_telechargement_echoue(tmp_path: Path) -> None:
+    config = tmp_path / "basins.json"
+    raw = {
+        "id": "la-dole",
+        "name": "D",
+        "peak": "la-dole",
+        "metar": "LSGG",
+        "station": {"source": "meteoswiss", "id": "dol", "name": "X", "altitude": 1669},
+    }
+    config.write_text(json.dumps({"version": 1, "basins": [raw]}))
+    get = MagicMock(return_value=MagicMock(content=b"<html>"))
+    args = ["--start", "2026-12-01", "--end", "2026-12-07", "--basins", str(config)]
+    args += ["--truth-dir", str(tmp_path / "truth")]
+    assert fetch_truth.main(args, get=get, sleep=MagicMock(), today=TODAY) == 1
+
+
+def test_periode_hors_fichier_meteofrance_refusee(tmp_path: Path) -> None:
+    args = ["--start", "2026-12-01", "--end", "2027-01-15", "--truth-dir", str(tmp_path)]
+    with pytest.raises(SystemExit):
+        fetch_truth.main(args, get=MagicMock(), sleep=MagicMock(), today=TODAY)
 
 
 def test_marque_utf8_acceptee(tmp_path: Path) -> None:
     download = make(tmp_path / "a.csv")
     get = MagicMock(return_value=MagicMock(content=b"\xef\xbb\xbf" + CSV))
-    assert fetch_truth.fetch([download], False, get, MagicMock()) == (1, 0)
+    assert fetch_truth.fetch([download], False, get, MagicMock()) == (1, 0, 0)
 
 
 def test_main(tmp_path: Path) -> None:

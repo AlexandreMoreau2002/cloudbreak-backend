@@ -80,12 +80,12 @@ def main(
             document = fetch_document(
                 peak, issued.isoformat(), end.isoformat(), args.model, http_get, url=FORECAST_URL
             )
-        except (httpx.HTTPError, ValueError) as error:
+            document["issued"] = issued.isoformat()
+            write_document(path, document)
+        except (httpx.HTTPError, ValueError, KeyError, OSError) as error:
             failures += 1
             logger.error("forecast_failed", extra={"peak": peak["slug"], "error": str(error)})
             continue
-        document["issued"] = issued.isoformat()
-        write_document(path, document)
         sys.stdout.write(f"prévision du {issued.isoformat()} écrite dans {path}\n")
     return 1 if failures else 0
 

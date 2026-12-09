@@ -8,11 +8,13 @@ prévision exploitable est compté à part (indisponible). Les chiffres sont don
 Seuil MEP (spec Epic 12, §1) : au moins 75 % des mers sûres détectées et au moins 85 %
 d'annonces justes. Il se lit par horizon sur le jeu de test et sur le direct seulement : les
 jeux de réglage et de validation ont servi à régler le score, ils ne peuvent pas le juger.
+Le jeu de test, passé, n'a que des relevés historiques (premières heures de chaque run, proches
+de J+0) : J+1 et J+2 ne se jugent que sur le direct, et seulement sur ses prévisions capturées.
 """
 
 from typing import Any
-from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 
 from .engine import ReplayRow
@@ -106,6 +108,17 @@ def horizon_label(item: Judged) -> str:
     if item.row is None:
         return NO_FORECAST
     return HISTORICAL if item.row.horizon_days is None else f"J+{item.row.horizon_days}"
+
+
+def release_group(item: Judged) -> str | None:
+    """Groupe du seuil MEP, ou None : hors jeu de décision, sans prévision, ou relevé
+    historique du direct (le direct se juge sur ses vraies prévisions, J+0 à J+2)."""
+    if item.row is None or item.dataset not in DECISION_DATASETS:
+        return None
+    if item.dataset == LIVE and item.row.horizon_days is None:
+        return None
+    label = horizon_label(item)
+    return f"{item.dataset} {label} (≈ J+0)" if label == HISTORICAL else f"{item.dataset} {label}"
 
 
 def _alert(item: Judged, method: str, alert_min: str) -> bool | None:
@@ -240,10 +253,10 @@ def truth_report(
             metrics = compute(group, method, alert_min)
             horizon_lines.append(_line(horizon, metrics))
             by_horizon[horizon][method] = _as_dict(metrics)
-    decisive = [i for i in items if i.dataset in DECISION_DATASETS and i.row is not None]
+    decisive = [i for i in items if release_group(i) is not None]
     release = {
         name: meets_release(compute(group, "v1", alert_min))
-        for name, group in grouped(decisive, lambda i: f"{i.dataset} {horizon_label(i)}").items()
+        for name, group in grouped(decisive, lambda i: str(release_group(i))).items()
     }
     release_text = " ; ".join(
         f"{name} {'atteint' if ok else 'non atteint'}" for name, ok in release.items()
@@ -263,7 +276,8 @@ def truth_report(
             header,
             "Par horizon\n" + text_table(HEADERS, horizon_lines),
             f"Seuil MEP (V1 : détection >= {RELEASE_DETECTION * 100:.0f} %, annonces justes "
-            f">= {RELEASE_PRECISION * 100:.0f} %, sur le jeu de test et le direct) : "
+            f">= {RELEASE_PRECISION * 100:.0f} %, sur le jeu de test et les prévisions du "
+            "direct ; J+1 et J+2 ne se jugent que sur le direct) : "
             + (release_text or "aucune donnée du jeu de test ni du direct"),
             "Par bassin (V1)\n" + basin_text,
             "Par jeu (V1)\n" + dataset_text,

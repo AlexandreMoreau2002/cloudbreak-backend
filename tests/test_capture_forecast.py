@@ -67,3 +67,12 @@ def test_un_sommet_en_echec_n_arrete_pas_les_autres(tmp_path: Path) -> None:
         tmp_path, "moucherotte", "best_match", "2026-12-08"
     ).exists()
     assert capture_forecast.forecast_path(tmp_path, "la-dole", "best_match", "2026-12-08").exists()
+
+
+def test_une_ecriture_en_echec_n_arrete_pas_les_autres(tmp_path: Path) -> None:
+    blocked = tmp_path / "capture_moucherotte_best_match_issued-2026-12-08.json.part"
+    blocked.mkdir(parents=True)  # l'écriture du premier sommet lève une OSError
+    get = MagicMock(return_value=response())
+    args = ["--peak", "moucherotte", "la-dole", "--output-dir", str(tmp_path)]
+    assert capture_forecast.main(args, get=get, sleep=MagicMock(), today=TODAY) == 1
+    assert capture_forecast.forecast_path(tmp_path, "la-dole", "best_match", "2026-12-08").exists()

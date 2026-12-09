@@ -27,6 +27,11 @@ Le seuil (75 % des mers détectées, 85 % d'annonces justes) se lit **par horizo
 J+2), **sur le jeu de test et sur le direct seulement**. Les jeux de réglage et de validation
 servent à régler et à vérifier : on n'y lit jamais le seuil.
 
+Le jeu de test est dans le passé : il n'a que des relevés « historical forecast » (premières
+heures de chaque run), donc il ne juge qu'un horizon proche de J+0, affiché « test historique
+(≈ J+0) ». J+1 et J+2 ne se jugent que sur le direct, et seulement sur les prévisions capturées
+le jour même (`capture_forecast.py`) : un relevé historique du direct ne compte pas pour le seuil.
+
 ## Règle anti-triche
 
 | Jeu | Dates | Usage |

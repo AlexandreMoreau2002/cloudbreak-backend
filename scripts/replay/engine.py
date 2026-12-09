@@ -11,6 +11,9 @@ Le fichier de relevé est celui de `tests/fixtures/generate_open_meteo_area_fixt
 `points` (indice 0 = sommet) et `response` (une entrée par point). Un bloc optionnel
 `peak: {name, slug, altitude}` donne l'altitude du sommet ; sans lui, elle est cherchée dans
 `app/db/peaks_data.json` par les coordonnées.
+
+Un relevé de prévision (`issued`, scripts/capture_forecast.py) donne l'horizon de chaque heure ;
+`v1_gate` dit quelle porte de la chaîne V1 a empêché l'annonce.
 """
 
 import json
@@ -29,6 +32,7 @@ from app.domain.weather_types import UnavailableWeather
 from app.services.weather import _valley_index, _zone_from_cells
 from app.services.weather_providers.open_meteo import OpenMeteoProvider
 
+from .gates import gate_of
 from .reference import reference_alert
 from .v0 import calculate_v0_score, v0_weather_from_hourly
 
@@ -50,6 +54,7 @@ class Fixture:
     model: str
     dates: list[str]
     document: dict[str, Any]
+    issued: str | None = None  # jour d'émission d'une prévision capturée
 
 
 @dataclass(frozen=True)
@@ -77,15 +82,24 @@ class ReplayRow:
     valley_cloud_cover_low: float | None
     summit_cloud_cover_low: float | None
     unavailable_field: str | None
+    v1_gate: str | None = None  # porte V1 qui empêche l'annonce (replay/gates.py)
+    horizon_days: int | None = None  # date - jour d'émission ; None pour un relevé historique
 
 
 def same_peak(lat_a: float, lng_a: float, lat_b: float, lng_b: float) -> bool:
     return abs(lat_a - lat_b) <= COORDINATE_TOLERANCE and abs(lng_a - lng_b) <= COORDINATE_TOLERANCE
 
 
-def row_key(row: ReplayRow) -> tuple[float, float, str, str, int]:
-    """Identité d'une heure rejouée : sommet (coordonnées arrondies), variante, date, heure."""
-    return (round(row.lat, 3), round(row.lng, 3), row.variant, row.date, row.hour)
+def row_key(row: ReplayRow) -> tuple[float, float, str, str, int, int | None]:
+    """Identité d'une heure rejouée : sommet, variante, date, heure et horizon de prévision."""
+    return (
+        round(row.lat, 3),
+        round(row.lng, 3),
+        row.variant,
+        row.date,
+        row.hour,
+        row.horizon_days,
+    )
 
 
 def dedupe_rows(rows: Sequence[ReplayRow]) -> list[ReplayRow]:
@@ -94,7 +108,7 @@ def dedupe_rows(rows: Sequence[ReplayRow]) -> list[ReplayRow]:
     Deux relevés peuvent couvrir les mêmes jours (relevés d'incident d'un jour et capture de
     14 jours du même sommet) : sans ce filtre, chaque heure commune serait comptée deux fois.
     """
-    seen: set[tuple[float, float, str, str, int]] = set()
+    seen: set[tuple[float, float, str, str, int, int | None]] = set()
     unique = []
     for row in rows:
         if row_key(row) not in seen:
@@ -141,6 +155,7 @@ def load_fixture(path: Path, peaks: Sequence[dict[str, Any]] | None = None) -> F
         model=str(request.get("models") or DEFAULT_MODEL),
         dates=_date_range(request["start_date"], request["end_date"]),
         document=document,
+        issued=document.get("issued"),
     )
 
 
@@ -245,6 +260,11 @@ async def replay_hour(fixture: Fixture, date: str, hour: int, variant: str) -> R
         area.points[0], area.points[index], area.weather[0], area.weather[index]
     )
     v0_score, v0_verdict, v0_cloud_base = _v0_outcome(fixture, date, hour)
+    horizon = (
+        None
+        if fixture.issued is None
+        else (date_type.fromisoformat(date) - date_type.fromisoformat(fixture.issued)).days
+    )
 
     common: dict[str, Any] = {
         "peak": fixture.name,
@@ -258,6 +278,7 @@ async def replay_hour(fixture: Fixture, date: str, hour: int, variant: str) -> R
         "v0_score": v0_score,
         "v0_verdict": v0_verdict,
         "v0_cloud_base": v0_cloud_base,
+        "horizon_days": horizon,
     }
     if isinstance(zone, UnavailableWeather):
         return ReplayRow(
@@ -287,6 +308,7 @@ async def replay_hour(fixture: Fixture, date: str, hour: int, variant: str) -> R
         valley_cloud_cover_low=zone.valley.cloud_cover_low,
         summit_cloud_cover_low=zone.summit.cloud_cover_low,
         unavailable_field=None,
+        v1_gate=gate_of(zone.summit, zone.valley, fixture.altitude, result["verdict"]),
     )
 
 

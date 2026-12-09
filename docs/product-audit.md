@@ -160,6 +160,11 @@ Moucherotte (70 heures) : V0 0 alerte, V1 6, repère 11. Les étiquettes restent
 qu'elles manquent, le banc mesure des accords entre méthodes, pas une justesse. Détail :
 `docs/story-11-5-banc-recette.md`.
 
+- **Banc de vérité (story 12.0)** : le score est désormais jugé contre METAR, stations
+  d'altitude et webcams sur 5 bassins et de J0 à J+2 (`docs/story-12-0-banc-verite.md`).
+  Seuil de MEP de l'Epic 12 : 75 % de mers détectées et 85 % d'annonces justes, lus par
+  horizon sur le jeu de test et le direct seulement.
+
 ---
 
 ## Les données sommets disponibles

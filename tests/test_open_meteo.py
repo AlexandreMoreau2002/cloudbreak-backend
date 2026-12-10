@@ -256,6 +256,14 @@ async def test_get_forecast_appelle_la_bonne_url() -> None:
 
 
 @pytest.mark.asyncio
+async def test_modele_par_defaut_sans_parametre_models() -> None:
+    """Story 12.4 : best_match (principal) ne passe pas `models`, comme avant."""
+    client = _client_returning(_make_hourly())
+    await OpenMeteoProvider(client=client).get_forecast(lat=45.83, lng=6.86, date="2026-10-15")
+    assert "models" not in client.get.call_args.kwargs["params"]
+
+
+@pytest.mark.asyncio
 async def test_get_forecast_temperature_inversion() -> None:
     """temperature_850hpa est T@850hPa, temperature_925hpa est T@925hPa."""
     mock_client = AsyncMock()

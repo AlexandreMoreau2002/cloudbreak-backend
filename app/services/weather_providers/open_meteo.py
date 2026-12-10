@@ -87,6 +87,10 @@ logger = logging.getLogger(__name__)
 PRESSURE_LEVELS = [1000, 975, 950, 925, 900, 875, 850, 800, 700]
 OPTIONAL_PRESSURE_LEVELS = frozenset({875})
 
+# Le provider de production utilise toujours best_match. Le choix du second modèle appartient
+# uniquement au script de capture du banc (scripts/capture_open_meteo.py), qui construit lui-même
+# le paramètre `models` sans passer par ce provider.
+
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT_S = 10.0
 AREA_REQUEST_TIMEOUT_S = 15.0  # 9 coordonnées dans une seule réponse
@@ -168,7 +172,6 @@ class OpenMeteoProvider(WeatherProvider):
             "wind_speed_unit": "kmh",
             "timezone": "Europe/Paris",
         }
-
         logger.info(
             "open_meteo_request",
             extra={

@@ -19,6 +19,7 @@ from app.domain.valley_profile import (
     UNDERGROUND_MARGIN_M,
     ValleyChoice,
     choose_valley,
+    choose_valley_from_covers,
     dew_point_magnus,
     effective_valley,
     is_underground,
@@ -198,6 +199,28 @@ class TestSelectValley:
 
 
 class TestChoixValleeMultiMailles:
+    def test_couvertures_seules_sans_maille_basse(self) -> None:
+        points = _points(1200.0, 700.0, 800.0)
+        assert choose_valley_from_covers(points, [20.0, 80.0, 40.0]) == ValleyChoice(
+            1, (), 1, 1, 80.0
+        )
+
+    def test_couvertures_seules_avec_une_maille_basse(self) -> None:
+        points = _points(2000.0, 1399.0, 1500.0)
+        assert choose_valley_from_covers(points, [20.0, 80.0, 10.0]) == ValleyChoice(
+            1, (1,), 1, 1, 80.0
+        )
+
+    def test_couvertures_seules_avec_une_maille_indisponible(self) -> None:
+        points = _points(2000.0, 1300.0, 1200.0)
+        assert choose_valley_from_covers(points, [20.0, None, 80.0]) == ValleyChoice(
+            2, (1, 2), 1, 1, 80.0
+        )
+
+    def test_couvertures_seules_toutes_indisponibles(self) -> None:
+        points = _points(2000.0, 1300.0, 1200.0)
+        assert choose_valley_from_covers(points, [20.0, None, None]) is None
+
     def test_couverture_prend_le_max_de_la_plus_basse_et_de_la_deuxieme(self) -> None:
         points = _points(2500.0, 1800.0, 1700.0, 1600.0)
         weather = [_weather(0.0), _weather(80.0), _weather(100.0), _weather(20.0)]

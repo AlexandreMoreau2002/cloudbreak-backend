@@ -43,7 +43,10 @@ from pathlib import Path
 from datetime import datetime
 from dataclasses import asdict, replace
 
+from app.domain.model_consensus import RULES
+
 from replay.cases import LABELS, load_cases
+from replay.consensus import combine, sunshine_by_hour, surface_rows_all
 from replay.truth_sources import load_webcam_labels
 from replay.truth_metrics import join, truth_report
 from replay.models import comparison_table, compare_pair, pair_fixtures
@@ -139,6 +142,8 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--usage-log", type=Path, default=DEFAULT_USAGE_LOG)
         command.add_argument("--fixtures", nargs="+", type=Path, default=DEFAULT_TRUTH_FIXTURES)
         command.add_argument("--model", default=DEFAULT_MODEL)
+        command.add_argument("--consensus", choices=list(RULES), default=None)
+        command.add_argument("--second-model", default="meteoswiss_icon_ch2")
         command.add_argument("--alert-min", choices=list(VERDICT_RANK), default=DEFAULT_ALERT_MIN)
         if name == "truth-obs":
             command.add_argument("--lags", nargs="+", type=int, default=list(DEFAULT_LAGS))
@@ -269,11 +274,40 @@ async def run_truth(args: argparse.Namespace) -> str:
         for fixture in load_fixtures(args.fixtures, args.model)
     ]
     rows = await replay_all([fixture for fixture in fixtures if fixture.dates], args.hours)
+    consensus_info: dict[str, object] | None = None
+    if args.consensus is not None:
+        second_fixtures = load_fixtures(args.fixtures, args.second_model)
+        second_fixtures = [
+            replace(fixture, dates=[day for day in fixture.dates if day in wanted])
+            for fixture in second_fixtures
+        ]
+        second_fixtures = [fixture for fixture in second_fixtures if fixture.dates]
+        second_rows = surface_rows_all(second_fixtures, args.hours)
+        sunshine: dict[
+            tuple[float, float, str, int, int | None], tuple[float | None, float | None]
+        ] = {}
+        for fixture in second_fixtures:
+            for (date, hour, horizon), values in sunshine_by_hour(fixture).items():
+                if date in fixture.dates:
+                    sunshine[
+                        (round(fixture.lat, 3), round(fixture.lng, 3), date, hour, horizon)
+                    ] = values
+        rows, fallback_hours = combine(
+            rows, second_rows, sunshine, args.consensus, second_model=args.second_model
+        )
+        consensus_info = {
+            "rule": args.consensus,
+            "model": args.model,
+            "second_model": args.second_model,
+            "fallback_hours": fallback_hours,
+        }
     try:
         judged = join(slots, rows, coords)
     except ValueError as error:
         raise SystemExit(str(error)) from error
     text, structured = truth_report(judged, args.alert_min)
+    if consensus_info is not None:
+        structured["consensus"] = consensus_info
     if TEST in args.datasets:
         # le journal ne garde que les chiffres du jeu de test, jamais mêlés aux autres jeux
         summary = " ; ".join(
@@ -285,7 +319,12 @@ async def run_truth(args: argparse.Namespace) -> str:
         record_test_usage(args.usage_log, args.version, "truth test", summary, today)
     if args.format == "json":
         return json.dumps(structured, indent=1, ensure_ascii=False)
-    return text
+    if consensus_info is None:
+        return text
+    return (
+        f"consensus {args.consensus} : {args.model} + {args.second_model} ; "
+        f"heures en repli sur le principal : {consensus_info['fallback_hours']}\n\n{text}"
+    )
 
 
 async def run_truth_obs(args: argparse.Namespace) -> str:

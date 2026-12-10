@@ -1,0 +1,11 @@
+# Le banc de vérité est un script local sans endpoint HTTP et ne doit appeler aucun réseau.
+# Les commandes de validation sont documentées dans docs/consensus/guide-test.md.
+
+@python = python
+@root = .
+@fixtures = tests/fixtures/replay
+
+### Vérification locale (à exécuter dans un terminal, pas une requête réseau)
+# PYTHONPATH={{root}}:{{root}}/scripts {{python}} {{root}}/scripts/replay_score.py truth \
+#   --consensus l_un_ou_l_autre --second-model meteoswiss_icon_ch2 \
+#   --fixtures {{fixtures}} --format json

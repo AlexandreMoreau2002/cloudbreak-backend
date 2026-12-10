@@ -16,6 +16,10 @@ Les tests ne font aucun appel réseau.
         --output tests/fixtures/replay/capture_moucherotte_meteofrance_seamless_2026-11-23.json
     PYTHONPATH=.:scripts python scripts/capture_open_meteo.py --peak moucherotte la-dole \
         --start 2026-10-01 --end 2026-12-07 --output-dir data/bench/captures
+    # story 12.4 : second modèle, avec l'ensoleillement (signal du consensus)
+    PYTHONPATH=.:scripts python scripts/capture_open_meteo.py --peak moucherotte \
+        --start 2025-11-01 --end 2025-12-31 --model meteoswiss_icon_ch2 \
+        --extra-variables sunshine_duration --output-dir data/bench/captures
 
 Le format est celui de tests/fixtures/generate_open_meteo_area_fixture.py, plus `peak` (nom,
 slug, altitude) et `request.models` quand le modèle n'est pas `best_match`.
@@ -28,7 +32,7 @@ import logging
 import argparse
 from typing import Any
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -46,16 +50,21 @@ EXTRA_LEVELS = (875,)
 LEVEL_VARIABLES = ("temperature", "relative_humidity", "geopotential_height")
 
 
-def capture_variables() -> str:
-    """Variables du provider, plus celles des niveaux qu'il ne lit pas encore (sans doublon)."""
+def capture_variables(extra: Sequence[str] = ()) -> str:
+    """Variables du provider, plus celles des niveaux qu'il ne lit pas encore et les variables
+    `extra` demandées (story 12.4 : `sunshine_duration` du second modèle), sans doublon."""
     names = OpenMeteoProvider._hourly_variables().split(",")
     for level in EXTRA_LEVELS:
         names += [f"{name}_{level}hPa" for name in LEVEL_VARIABLES]
-    return ",".join(dict.fromkeys(names))
+    return ",".join(dict.fromkeys([*names, *extra]))
 
 
 def build_params(
-    points: list[tuple[float, float]], start: str, end: str, model: str
+    points: list[tuple[float, float]],
+    start: str,
+    end: str,
+    model: str,
+    extra: Sequence[str] = (),
 ) -> dict[str, str]:
     """Paramètres de la requête : variables de capture ; `models` hors best_match."""
     if (date.fromisoformat(end) - date.fromisoformat(start)).days + 1 > MAX_DAYS:
@@ -65,7 +74,7 @@ def build_params(
     params = {
         "latitude": ",".join(str(lat) for lat, _ in points),
         "longitude": ",".join(str(lng) for _, lng in points),
-        "hourly": capture_variables(),
+        "hourly": capture_variables(extra),
         "start_date": start,
         "end_date": end,
         "wind_speed_unit": "kmh",
@@ -121,11 +130,12 @@ def fetch_document(
     get: Callable[..., Any],
     *,
     url: str = URL,
+    extra: Sequence[str] = (),
 ) -> dict[str, Any]:
     """UN appel réseau : sommet + anneau de 8 points, de `start` à `end`."""
     points = [(peak["lat"], peak["lng"])]
     points += ring_points(peak["lat"], peak["lng"])
-    params = build_params(points, start, end, model)
+    params = build_params(points, start, end, model, extra)
     response = get(url, params=params, timeout=60.0)
     response.raise_for_status()
     retrieved_at = datetime.now(UTC).isoformat()
@@ -149,7 +159,15 @@ def main(
     parser.add_argument("--peak", required=True, nargs="+", help="slug(s) de peaks_data.json")
     parser.add_argument("--start", required=True, help="date de début (AAAA-MM-JJ)")
     parser.add_argument("--end", required=True, help="date de fin (AAAA-MM-JJ)")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="best_match, meteofrance_seamless")
+    parser.add_argument(
+        "--model", default=DEFAULT_MODEL, help="best_match, meteoswiss_icon_ch2, ..."
+    )
+    parser.add_argument(
+        "--extra-variables",
+        nargs="+",
+        default=[],
+        help="variables horaires en plus (ex. sunshine_duration)",
+    )
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--output", type=Path, help="un fichier : un sommet, 31 jours au plus")
     output.add_argument("--output-dir", type=Path, help="un dossier : tranches de 31 jours")
@@ -184,7 +202,9 @@ def main(
             continue
         if calls:
             pause(PAUSE_SECONDS)
-        document = fetch_document(peak, first, last, args.model, http_get)
+        document = fetch_document(
+            peak, first, last, args.model, http_get, extra=args.extra_variables
+        )
         calls += 1
         write_document(path, document)
         sys.stdout.write(f"{len(document['response'])} mailles écrites dans {path}\n")

@@ -151,3 +151,42 @@ def test_write_document_ne_laisse_pas_de_fichier_partiel(tmp_path: Path) -> None
     capture_open_meteo.write_document(path, {"a": 1})
     assert json.loads(path.read_text()) == {"a": 1}
     assert [p.name for p in path.parent.iterdir()] == ["capture.json"]
+
+
+def test_variables_en_plus_sans_doublon() -> None:
+    """Story 12.4 : `sunshine_duration` ajouté pour le second modèle, une seule fois."""
+    params = capture_open_meteo.build_params(
+        POINTS,
+        "2026-12-01",
+        "2026-12-02",
+        "meteoswiss_icon_ch2",
+        ["sunshine_duration", "cloud_cover_low"],
+    )
+    names = params["hourly"].split(",")
+    assert names[-1] == "sunshine_duration" and names.count("cloud_cover_low") == 1
+    assert params["models"] == "meteoswiss_icon_ch2"
+    assert "sunshine_duration" not in capture_open_meteo.capture_variables()
+
+
+def test_main_transmet_les_variables_en_plus(tmp_path: Path) -> None:
+    response = MagicMock()
+    response.json.return_value = [{"hourly": {}}] * 9
+    with patch.object(capture_open_meteo.httpx, "get", return_value=response) as get:
+        code = capture_open_meteo.main(
+            [
+                "--peak",
+                "moucherotte",
+                "--start",
+                "2026-12-05",
+                "--end",
+                "2026-12-06",
+                "--model",
+                "meteoswiss_icon_ch2",
+                "--extra-variables",
+                "sunshine_duration",
+                "--output",
+                str(tmp_path / "capture.json"),
+            ]
+        )
+    params = get.call_args.kwargs["params"]
+    assert code == 0 and params["hourly"].endswith(",sunshine_duration")

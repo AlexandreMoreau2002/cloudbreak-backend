@@ -533,6 +533,38 @@ def test_cli_truth(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert json.loads(capsys.readouterr().out)["slots"]["webcam"] == 1
 
 
+def test_cli_truth_consensus_combine_les_releves(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    common = truth_setup(tmp_path)
+    args = [
+        "truth",
+        *common,
+        "--fixtures",
+        str(BEST),
+        "--hours",
+        "12",
+        "--start",
+        "2026-12-05",
+        "--end",
+        "2026-12-06",
+        "--consensus",
+        "principal",
+        "--second-model",
+        "best_match",
+    ]
+    assert replay_score.main(args) == 0
+    assert "consensus principal : best_match + best_match" in capsys.readouterr().out
+    assert replay_score.main([*args, "--format", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["consensus"] == {
+        "rule": "principal",
+        "model": "best_match",
+        "second_model": "best_match",
+        "fallback_hours": 0,
+    }
+
+
 def test_cli_truth_jeu_de_test_verrouille(tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="--final"):
         replay_score.main(["truth", *truth_setup(tmp_path), "--datasets", "test"])

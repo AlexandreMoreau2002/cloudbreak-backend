@@ -74,6 +74,14 @@ logger = logging.getLogger(__name__)
 # 850 hPa ≈ 1500m | 800 hPa ≈ 1950m | 700 hPa ≈ 3000m
 PRESSURE_LEVELS = [1000, 975, 950, 925, 900, 850, 800, 700]
 
+# Story 12.4 : modèle demandé à Open-Meteo. best_match (ICON-D2 sur les Alpes) est le principal ;
+# ICON-CH2 (MeteoSwiss, 2 km, ~5 jours) est le second modèle du consensus. Open-Meteo ne
+# diffuse pas ses niveaux de pression : ses cellules sont donc toujours indisponibles pour V1,
+# et le consensus (domain/model_consensus.py) n'en lit que la surface. Hors de son domaine ou
+# de son échéance, la surface aussi est nulle : le consensus se replie sur le principal.
+DEFAULT_MODEL = "best_match"
+ICON_CH2_MODEL = "meteoswiss_icon_ch2"
+
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT_S = 10.0
 AREA_REQUEST_TIMEOUT_S = 15.0  # 9 coordonnées dans une seule réponse
@@ -103,8 +111,9 @@ def _estimate_cloud_base_skewt(levels: list[PressureLevelData]) -> int | None:
 class OpenMeteoProvider(WeatherProvider):
     """Provider principal — Open-Meteo (gratuit, sans clé)."""
 
-    def __init__(self, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(self, client: httpx.AsyncClient | None = None, model: str = DEFAULT_MODEL) -> None:
         self._client = client
+        self._model = model
 
     @staticmethod
     def _hourly_variables() -> str:
@@ -153,10 +162,13 @@ class OpenMeteoProvider(WeatherProvider):
             "wind_speed_unit": "kmh",
             "timezone": "Europe/Paris",
         }
+        if self._model != DEFAULT_MODEL:
+            params["models"] = self._model
 
         logger.info(
             "open_meteo_request",
             extra={
+                "model": self._model,
                 "lat": points[0][0],
                 "lng": points[0][1],
                 "locations": len(points),

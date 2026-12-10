@@ -3,7 +3,9 @@ Algorithme de score mer de nuage (story 11.4 : émergence du sommet).
 
 Principe : la mer de nuage se forme en VALLÉE (maille la plus basse de la zone, story 11.3) ; le
 sommet la voit s'il émerge au-dessus de la couche. Le profil vertical, l'humidité, le vent et la
-pression sont donc lus en vallée ; seuls les nuages bas du sommet (D4) sont lus au sommet.
+pression sont donc lus en vallée ; seuls les nuages bas du sommet (D4) sont lus au sommet. Le
+haut de couche est interpolé entre niveaux (story 12.2) ; lire le sommet sur le profil de la
+vallée à son altitude réelle a été mesuré et écarté (docs/story-12-2-sommet-altitude.md).
 
 Conditions bloquantes (éliminatoires — verdict "none", score 0) :
   1. cloud_cover_low de la vallée < 45 % → ciel dégagé, pas de couche : none.clear_sky
@@ -12,8 +14,9 @@ Conditions bloquantes (éliminatoires — verdict "none", score 0) :
      ou haut de couche au niveau du sommet ou au-dessus : none.overcast_summit
 
 Couche basse (domain/cloud_layer.py) : niveaux saturés contigus (HR >= 88 % et T - Td < 2 °C),
-base et haut. Sans niveau saturé, règle du brouillard au sol (D7) : couche présente, épaisseur
-inconnue, score plafonné à "medium".
+base et haut (interpolé entre le dernier niveau saturé et le premier non saturé, story 12.2).
+Sans niveau saturé, règle du brouillard au sol (D7) : couche présente, épaisseur inconnue, score
+plafonné à "medium".
 
 Score conditionnel (si aucune condition bloquante) — 5 composantes, indicateurs honnêtes de
 qualité, pas un score de précision calibré :
@@ -24,21 +27,27 @@ qualité, pas un score de précision calibré :
                       l'indicateur de vallée T(850 hPa) - T(2 m) dépasse 3 °C, il peut renforcer
   pressure_score    : pressure_msl en vallée élevée
 
-Plafonds (les 4 de la V0, plus un) : pas d'inversion (au-dessus de la couche OU en vallée) → 39 ;
+Plafonds (les 4 de la V0, plus un) : pas de couvercle au-dessus de la couche
+(T 850 hPa − T haut de couche < 1 °C) → 39 ;
 haut de couche à moins de 150 m du sommet → 55 ; nuages bas de la vallée < 55 % → 55 ;
-vent de vallée >= 20 km/h → 39 ; sommet pris dans le nuage (nuages bas au sommet >= 30 %,
-D1) → 39.
+vent de vallée >= 20 km/h → 39 ; sommet pris dans le nuage (nuages bas de sa maille >= 30 %,
+D4 conservé en story 12.2) → 39.
 
 Verdicts :
   none   : conditions bloquantes
-  high   : score >= 70 ET inversion au-dessus de la couche ET le sommet émerge (haut de couche
+  high   : score >= 70 ET couvercle au-dessus de la couche ET le sommet émerge (haut de couche
            <= sommet - 150 m et nuages bas au sommet < 30 %) ET nuages bas de vallée >= 55 %
   medium : 40 <= score < 70
   low    : score < 40
 """
 
 from app.domain.weather_types import WeatherData
-from app.domain.cloud_layer import LowLayer, detect_low_layer, summit_emerges
+from app.domain.cloud_layer import (
+    LowLayer,
+    detect_low_layer,
+    summit_emerges,
+    summit_in_cloud,
+)
 from app.domain.score_components import (
     ScoreConditions,
     WEIGHT_WIND,
@@ -129,8 +138,12 @@ def _score_from_layer(
 ) -> ScoreResult:
     """Cœur du score, à partir de la couche déjà détectée (couture des tests de non-régression).
 
-    `valley_inversion_c` : T(850 hPa) - T(2 m en vallée). Entre 0 et 3 °C il est neutre.
+    `summit_cloud_cover_low` : couverture nuageuse basse brute de la maille du sommet ; le critère
+    D4 historique (`summit_in_cloud`) en est dérivé.
+    `valley_inversion_c` : T(850 hPa) - T(2 m en vallée). Au-delà de 3 °C il renforce la
+    composante, mais ne décide pas du plafond D7.
     """
+    in_cloud = summit_in_cloud(summit_cloud_cover_low)
     if valley.cloud_cover_low < CLOUD_COVER_LOW_BLOCKING_THRESHOLD:
         return _blocked(layer, valley_inversion_c)
     if layer is None or layer.kind == "unbounded":
@@ -160,18 +173,18 @@ def _score_from_layer(
     final_score = int(round(min(1.0, raw_score) * 100))
     final_score = _apply_score_caps(
         final_score,
-        inversion_absent=inversion_absent(layer.inversion_c, valley_inversion_c),
+        inversion_absent=inversion_absent(layer.inversion_c),
         layer_top=layer.top_m,
         cloud_cover_low=valley.cloud_cover_low,
         wind_speed=valley.wind_speed,
         peak_altitude=peak_altitude,
-        summit_cloud_cover_low=summit_cloud_cover_low,
+        summit_in_cloud=in_cloud,
     )
 
     emerges = summit_emerges(layer, peak_altitude, summit_cloud_cover_low)
     if (
         final_score >= 70
-        and not inversion_absent(layer.inversion_c, valley_inversion_c)
+        and not inversion_absent(layer.inversion_c)
         and emerges
         and valley.cloud_cover_low >= HIGH_MIN_LOW_CLOUD_COVER
     ):
@@ -205,7 +218,7 @@ def calculate_score(summit: WeatherData, valley: WeatherData, peak_altitude: int
     Calcule le score de probabilité de mer de nuage (story 11.4).
 
     Args:
-        summit        : météo de la maille du sommet (seuls ses nuages bas sont lus)
+        summit        : météo de la maille du sommet (seuls ses nuages bas sont lus, D4)
         valley        : météo de la maille la plus basse de la zone (profil, humidité, vent,
                         pression, nuages bas)
         peak_altitude : altitude du sommet en mètres
@@ -216,5 +229,9 @@ def calculate_score(summit: WeatherData, valley: WeatherData, peak_altitude: int
     layer = detect_low_layer(valley)
     valley_inversion_c = valley.temperature_850hpa - valley.temperature_2m
     return _score_from_layer(
-        layer, summit.cloud_cover_low, valley, valley_inversion_c, peak_altitude
+        layer,
+        summit.cloud_cover_low,
+        valley,
+        valley_inversion_c,
+        peak_altitude,
     )

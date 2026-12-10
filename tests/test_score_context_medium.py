@@ -55,7 +55,7 @@ def test_medium_context_no_inversion() -> None:
     ) == ("score.context.medium.no_inversion", {})
 
 
-def test_medium_context_no_inversion_when_the_valley_has_none() -> None:
+def test_medium_context_ignores_valley_inversion_when_lid_is_present() -> None:
     result = medium_result(
         cast(
             ScoreConditions,
@@ -71,7 +71,7 @@ def test_medium_context_no_inversion_when_the_valley_has_none() -> None:
     result["valley_inversion_c"] = -1.0
 
     assert _context_payload(result, weather(), peak_altitude=1500) == (
-        "score.context.medium.no_inversion",
+        "score.context.medium.borderline_window",
         {},
     )
 

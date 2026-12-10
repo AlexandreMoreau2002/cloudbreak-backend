@@ -8,13 +8,22 @@ profil de la VALLÉE (maille la plus basse de la zone, story 11.3) et se demande
 - is_saturated    : un niveau est saturé si HR >= 88 % ET T - Td < 2 °C (critères Skew-T)
 - detect_low_layer: base et haut de la couche, depuis les niveaux saturés contigus ; sans niveau
                     saturé, règle du brouillard au sol (T - Td < 1 °C, HR > 95 %, vent < 10 km/h)
-- summit_emerges  : le sommet émerge si le haut de couche est au moins 150 m sous lui ET si les
-                    nuages bas au sommet sont < 30 %
+- summit_in_cloud : le sommet est dans le nuage si les nuages bas de sa maille atteignent 30 %
+- summit_emerges  : le sommet émerge si le haut de couche est au moins 150 m sous lui ET s'il
+                    n'est pas dans le nuage
 
-Le haut de couche est un MAJORANT : l'altitude du premier niveau non saturé au-dessus de la
-couche (le profil n'a que 8 niveaux, le vrai sommet de la couche est entre les deux). Une couche
-saturée jusqu'au dernier niveau du profil est « unbounded » : son haut est inconnu, on ne
-suppose rien (le sommet est considéré pris). Le brouillard au sol n'a ni base ni haut mesurés.
+Story 12.2 — haut de couche interpolé : entre le dernier niveau saturé et le premier niveau non
+saturé, HR et T - Td varient linéairement avec l'altitude (géopotentiel) ; le haut est le point
+où l'un des deux critères Skew-T cesse d'être vrai. Avant, c'était l'altitude du premier niveau
+non saturé, une estimation haute qui pouvait dépasser le vrai haut de 450 m (900 → 850 hPa).
+Une couche saturée jusqu'au dernier niveau du profil est « unbounded » : son haut est inconnu,
+on ne suppose rien (le sommet est considéré pris). Le brouillard au sol n'a ni base ni haut
+mesurés.
+
+Story 12.2 — sommet à sa vraie altitude : les variantes ont été mesurées, mais la règle retenue
+conserve la couverture nuageuse basse de la maille du sommet (ancien critère D1, < 30 %). Cette
+maille est lue sur un relief lissé souvent 100 à 500 m sous le sommet réel ; elle reste donc un
+signal de la couche que le sommet domine, sans inventer un profil au-dessus de son propre sol.
 """
 
 from dataclasses import dataclass
@@ -26,8 +35,8 @@ from app.domain.weather_types import PressureLevelData, WeatherData
 CLOUD_RH_THRESHOLD = 88.0  # humidité relative minimale (%)
 CLOUD_DEWPOINT_SPREAD_MAX = 2.0  # T - Td maximal (°C)
 
-# D4 : le sommet émerge si le haut de couche est au moins 150 m sous lui et si les nuages bas
-# au sommet sont inférieurs à 30 %.
+# D4 : le sommet émerge si le haut de couche est au moins 150 m sous lui et si les nuages bas de
+# sa maille restent sous 30 % ; à 30 % ou plus, le sommet est considéré dans le nuage.
 EMERGENCE_MARGIN_M = 150
 SUMMIT_CLOUD_COVER_MAX = 30.0
 
@@ -46,9 +55,12 @@ class LowLayer:
     kind        : "levels" (base et haut mesurés), "ground_fog" (règle D7, ni base ni haut) ou
                   "unbounded" (saturée jusqu'au dernier niveau : haut inconnu)
     base_m      : altitude MSL du premier niveau saturé (None pour ground_fog)
-    top_m       : altitude MSL du premier niveau non saturé au-dessus (None si inconnu)
-    inversion_c : T(niveau supérieur) - T(dernier niveau saturé), °C ; pour ground_fog,
-                  T(850 hPa) - T(2 m) ; None si aucun niveau au-dessus
+    top_m       : altitude MSL interpolée où le profil cesse d'être saturé, entre le dernier
+                  niveau saturé et le premier non saturé (None si inconnu)
+    inversion_c : mesure du couvercle thermique jugée par
+                  score_components.inversion_absent (seuil 1 °C), T(niveau supérieur) -
+                  T(dernier niveau saturé), °C ; pour ground_fog, T(850 hPa) - T(2 m) ; None si
+                  aucun niveau au-dessus.
     """
 
     kind: LayerKind
@@ -73,12 +85,35 @@ def _is_ground_fog(valley: WeatherData) -> bool:
     )
 
 
-def _inversion_above(levels: list[PressureLevelData], last_saturated: int) -> float:
-    """Température du niveau supérieur moins celle du dernier niveau saturé.
+def _layer_top_m(last_saturated: PressureLevelData, first_clear: PressureLevelData) -> int:
+    """Haut de couche interpolé (story 12.2) : là où le profil cesse d'être saturé.
 
-    Niveau supérieur : 850 hPa s'il est au-dessus de la couche, sinon le premier niveau
-    au-dessus. L'appelant garantit qu'il existe au moins un niveau au-dessus (sinon la couche
-    est « unbounded »).
+    Entre les deux niveaux, HR et T - Td varient linéairement avec l'altitude. Le haut est le
+    premier point où HR passe sous 88 % ou T - Td atteint 2 °C. `first_clear` n'est pas saturé :
+    au moins un des deux critères y tombe, donc la fraction est entre 0 et 1, et chaque
+    dénominateur est strictement positif.
+    """
+    fractions = [1.0]
+    if first_clear.relative_humidity < CLOUD_RH_THRESHOLD:
+        fractions.append(
+            (last_saturated.relative_humidity - CLOUD_RH_THRESHOLD)
+            / (last_saturated.relative_humidity - first_clear.relative_humidity)
+        )
+    if first_clear.dew_point_spread >= CLOUD_DEWPOINT_SPREAD_MAX:
+        fractions.append(
+            (CLOUD_DEWPOINT_SPREAD_MAX - last_saturated.dew_point_spread)
+            / (first_clear.dew_point_spread - last_saturated.dew_point_spread)
+        )
+    span = first_clear.altitude_m - last_saturated.altitude_m
+    return int(round(last_saturated.altitude_m + min(fractions) * span))
+
+
+def _inversion_above(levels: list[PressureLevelData], last_saturated: int) -> float:
+    """Mesure le couvercle jugé par score_components.inversion_absent (seuil 1 °C).
+
+    La mesure est la température du niveau supérieur moins celle du dernier niveau saturé. Le
+    niveau supérieur est 850 hPa s'il est au-dessus de la couche, sinon le premier niveau
+    au-dessus. L'appelant garantit qu'il existe un niveau au-dessus.
     """
     above = levels[last_saturated + 1 :]
     reference = next((lv for lv in above if lv.pressure_hpa == 850), above[0])
@@ -112,9 +147,18 @@ def detect_low_layer(valley: WeatherData) -> LowLayer | None:
     return LowLayer(
         kind="levels",
         base_m=levels[first].altitude_m,
-        top_m=levels[last + 1].altitude_m,
+        top_m=_layer_top_m(levels[last], levels[last + 1]),
         inversion_c=_inversion_above(levels, last),
     )
+
+
+def summit_in_cloud(summit_cloud_cover_low: float | None) -> bool:
+    """Le sommet est pris si les nuages bas de sa maille atteignent 30 %.
+
+    La règle retenue conserve le critère D4 historique, car la maille sommet représente un relief
+    lissé mais conserve la couverture nuageuse observée autour du sommet.
+    """
+    return summit_cloud_cover_low is not None and summit_cloud_cover_low >= SUMMIT_CLOUD_COVER_MAX
 
 
 def summit_emerges(layer: LowLayer, summit_altitude: int, summit_cloud_cover_low: float) -> bool:

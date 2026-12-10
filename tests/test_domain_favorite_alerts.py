@@ -74,3 +74,18 @@ def test_long_peak_name_is_truncated_with_an_ellipsis(locale: str) -> None:
     assert "a" * 80 + "…" in body
     assert "a" * 81 not in body
     assert len(body) < 200
+
+
+def test_alerts_only_announce_a_fully_reliable_day() -> None:
+    """Story 12.6 : une alerte push ne porte jamais sur une simple tendance (au-delà de J+2)."""
+    from datetime import date
+
+    from app.domain.forecast_horizon import forecast_reliability, horizon_days
+
+    for now in (
+        datetime(2026, 12, 9, 6, 0, tzinfo=UTC),
+        datetime(2026, 12, 9, 23, 30, tzinfo=UTC),  # déjà le 10 à Paris
+    ):
+        days = horizon_days(date.fromisoformat(target_alert_date(now)), now)
+        assert days == 1
+        assert forecast_reliability(days) == "full"

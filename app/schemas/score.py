@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from app.domain.forecast_horizon import ForecastReliability
+
 
 class PressureLevelSchema(BaseModel):
     pressure_hpa: int = Field(description="Niveau de pression en hPa")
@@ -41,7 +43,8 @@ class ScoreConditionsSchema(BaseModel):
     )
     layer_top_m: int | None = Field(
         description=(
-            "Haut (majorant) de la couche basse de la vallée en mètres ; null si aucune couche, "
+            "Haut estimé (interpolé entre niveaux de pression) de la couche basse de la vallée "
+            "en mètres ; null si aucune couche, "
             "brouillard au sol ou couche ouverte vers le haut"
         )
     )
@@ -54,7 +57,7 @@ class ScoreConditionsSchema(BaseModel):
         )
     )
     inversion_detected: bool = Field(
-        description="Inversion exploitable : au-dessus de la couche et en vallée"
+        description="Couvercle au-dessus de la couche basse : T 850 hPa − T haut de couche >= 1 °C"
     )
     valley_inversion_c: float = Field(description="T 850 hPa - T 2 m en vallée, en °C")
     pressure_hpa: float = Field(description="Pression ramenée au niveau de la mer en vallée (hPa)")
@@ -96,6 +99,18 @@ class ScoreResponse(BaseModel):
         description="Heure estimée du lever du soleil (HH:MM local)",
     )
     stability_hours: int = Field(description="Stabilité estimée de la prévision en heures")
+    horizon_days: int = Field(
+        description=(
+            "Écart en jours calendaires Europe/Paris entre aujourd'hui et la date demandée "
+            "(0 = aujourd'hui, négatif pour un jour passé)"
+        )
+    )
+    forecast_reliability: ForecastReliability = Field(
+        description=(
+            "full jusqu'à J+2 inclus ; trend au-delà : le verdict reste celui de la formule mais "
+            "n'est qu'une tendance, l'app avertit (story 12.6)"
+        )
+    )
     conditions: ScoreConditionsSchema
     cloud_layer_viz: ScoreCloudLayerVizSchema
     peak_name: str

@@ -12,7 +12,7 @@ Pour tester uniquement la logique de l'endpoint lui-même.
 """
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, patch, MagicMock
 
 import pytest
@@ -20,9 +20,11 @@ from httpx import ASGITransport, AsyncClient
 
 from app.main import app
 from tests.weather_helpers import zone_of
+from app.domain.score_context import PARIS_TZ
 from app.core.dependencies import get_current_user, get_redis
 from app.db.session import get_db
 from app.services.quota import RELEASE_SCRIPT
+from app.domain.forecast_horizon import forecast_reliability, horizon_days
 from app.domain.weather_types import (
     PressureLevelData,
     UnavailableWeather,
@@ -157,13 +159,13 @@ async def test_score_retourne_200_avec_jwt_valide(auth_override: None) -> None:
     assert data["peak_region"] == "Massif du Mont-Blanc"
     assert data["label_code"] == "score.label.high"
     assert data["context_code"] == "score.context.high.summit_emerges"
-    assert data["context_params"] == {"layer_top_m": 1000, "margin_m": 500}
+    assert data["context_params"] == {"layer_top_m": 820, "margin_m": 680}
     assert data["optimal_window_start"]
     assert data["optimal_window_end"]
     assert data["sunrise"]
     assert isinstance(data["stability_hours"], int)
     assert data["conditions"]["cloud_base_m"] == 800
-    assert data["conditions"]["layer_top_m"] == 1000
+    assert data["conditions"]["layer_top_m"] == 820
     assert data["conditions"]["valley_inversion_c"] == 5.0
     assert data["conditions"]["humidity_pct"] == 85.0
     assert data["conditions"]["wind_speed_kmh"] == 8.0
@@ -897,3 +899,117 @@ async def test_score_unknown_peak_refunds_the_peak_just_unlocked(
 
     assert response.status_code == 404
     _assert_released_today(auth_override, "peak-1")
+
+
+# ── Horizon de prévision (story 12.6) ──
+
+
+def _paris_today() -> date:
+    return datetime.now(UTC).astimezone(PARIS_TZ).date()
+
+
+async def _get_score_for(day: date) -> dict:
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_forecast_area",
+        new_callable=AsyncMock,
+        return_value=MOCK_ZONE,
+    )
+    with patch_peak, patch_weather:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/score",
+                params={"peak_id": "peak-1", "date": day.isoformat(), "hour": 7},
+            )
+    assert response.status_code == 200
+    return dict(response.json())
+
+
+@pytest.mark.asyncio
+async def test_score_today_is_full_reliability(auth_override: AsyncMock) -> None:
+    data = await _get_score_for(_paris_today())
+
+    assert data["horizon_days"] == 0
+    assert data["forecast_reliability"] == "full"
+
+
+@pytest.mark.asyncio
+async def test_score_at_the_limit_stays_full(auth_override: AsyncMock) -> None:
+    data = await _get_score_for(_paris_today() + timedelta(days=2))
+
+    assert data["horizon_days"] == 2
+    assert data["forecast_reliability"] == "full"
+
+
+@pytest.mark.asyncio
+async def test_score_beyond_the_limit_is_a_trend_with_the_same_verdict(
+    auth_override: AsyncMock,
+) -> None:
+    """J+3 : marqué tendance, mais le verdict reste celui de la formule (règle D1)."""
+    near = await _get_score_for(_paris_today())
+    far = await _get_score_for(_paris_today() + timedelta(days=3))
+
+    assert far["horizon_days"] == 3
+    assert far["forecast_reliability"] == "trend"
+    assert far["verdict"] == near["verdict"]
+    assert far["score"] == near["score"]
+
+
+@pytest.mark.asyncio
+async def test_score_impossible_date_returns_422_and_refunds(auth_override: AsyncMock) -> None:
+    """2026-02-30 respecte le motif mais n'existe pas : 422, et le check du jour est rendu."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/api/v1/score",
+            params={"peak_id": "peak-1", "date": "2026-02-30", "hour": 7},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "VALIDATION_ERROR"
+    _assert_released_today(auth_override, "peak-1")
+
+
+@pytest.mark.asyncio
+async def test_score_week_marks_each_day_with_its_horizon(auth_override: AsyncMock) -> None:
+    mock_db = AsyncMock()
+    mock_db.add_all = MagicMock()
+    mock_db.commit = AsyncMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+    patch_peak = patch(
+        "app.api.v1.endpoints.score.get_peak_by_id",
+        new_callable=AsyncMock,
+        return_value=MOCK_PEAK,
+    )
+    patch_weather = patch(
+        "app.api.v1.endpoints.score.weather_service.get_week_forecast_area",
+        new_callable=AsyncMock,
+        return_value=MOCK_WEEK,
+    )
+    try:
+        with patch_peak, patch_weather:
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.get(
+                    "/api/v1/score/week",
+                    params={"peak_id": "peak-1", "start_date": WEEK_START_DATE.isoformat()},
+                )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    assert response.status_code == 200
+    now = datetime.now(UTC)
+    for day_iso, by_hour in response.json()["by_date"].items():
+        expected = horizon_days(date.fromisoformat(day_iso), now)
+        for cell in by_hour.values():
+            assert cell["horizon_days"] == expected
+            assert cell["forecast_reliability"] == forecast_reliability(expected)
+    reliabilities = {
+        cell["forecast_reliability"]
+        for by_hour in response.json()["by_date"].values()
+        for cell in by_hour.values()
+    }
+    assert reliabilities == {"full", "trend"}

@@ -54,7 +54,8 @@ class ScoreResult(TypedDict):
     """Résultat du score (story 11.4, lu en vallée).
 
     cloud_base         : base de la couche basse de la vallée (None : pas de couche mesurée)
-    layer_top          : haut (majorant) de la couche basse (None : pas de couche ou haut inconnu)
+    layer_top          : haut estimé (interpolé entre niveaux de pression) de la couche basse
+                         (None : pas de couche ou haut inconnu)
     summit_emerges     : D4, le sommet est au-dessus de la couche (haut <= sommet - 150 m et
                          nuages bas au sommet < 30 %)
     ground_fog         : brouillard au sol en vallée (D7) : couche présente, épaisseur inconnue

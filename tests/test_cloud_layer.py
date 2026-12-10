@@ -5,7 +5,6 @@ from app.domain.cloud_layer import (
     LowLayer,
     detect_low_layer,
     is_saturated,
-    profile_at,
     summit_emerges,
 )
 from app.domain.weather_types import PressureLevelData, WeatherData
@@ -224,27 +223,3 @@ class TestSummitEmerges:
     def test_unknown_top_never_emerges(self) -> None:
         assert not summit_emerges(self.layer(None, "ground_fog"), 1901, 0.0)
         assert not summit_emerges(self.layer(None, "unbounded"), 1901, 0.0)
-
-
-class TestProfileAt:
-    def test_empty_profile_and_summit_below_first_level_return_none(self) -> None:
-        assert profile_at([], 1000) is None
-        assert profile_at([level(950, 1200, 4.0, 90.0, 1.0)], 1199) is None
-
-    def test_summit_on_a_level_returns_that_level(self) -> None:
-        levels = [level(950, 1200, 4.0, 90.0, 1.0), level(900, 1600, 8.0, 70.0, 5.0)]
-        assert profile_at(levels, 1200) == levels[0]
-
-    def test_summit_above_last_level_uses_the_last_level(self) -> None:
-        last = level(900, 1600, 8.0, 70.0, 5.0)
-        assert profile_at([level(950, 1200, 4.0, 90.0, 1.0), last], 1901) == last
-
-    def test_interpolates_temperature_humidity_and_spread(self) -> None:
-        air = profile_at(
-            [level(950, 1200, 4.0, 90.0, 1.0), level(900, 1600, 8.0, 70.0, 5.0)],
-            1400,
-        )
-        assert air is not None
-        assert air.temperature_c == pytest.approx(6.0)
-        assert air.relative_humidity == pytest.approx(80.0)
-        assert air.dew_point_spread == pytest.approx(3.0)

@@ -15,9 +15,10 @@ profil de la VALLÉE (maille la plus basse de la zone, story 11.3) et se demande
 Story 12.2 — haut de couche interpolé : entre le dernier niveau saturé et le premier niveau non
 saturé, HR et T - Td varient linéairement avec l'altitude (géopotentiel) ; le haut est le point
 où l'un des deux critères Skew-T cesse d'être vrai. Avant, c'était l'altitude du premier niveau
-non saturé, un majorant qui pouvait dépasser le vrai haut de 450 m (900 → 850 hPa). Une couche
-saturée jusqu'au dernier niveau du profil est « unbounded » : son haut est inconnu, on ne
-suppose rien (le sommet est considéré pris). Le brouillard au sol n'a ni base ni haut mesurés.
+non saturé, une estimation haute qui pouvait dépasser le vrai haut de 450 m (900 → 850 hPa).
+Une couche saturée jusqu'au dernier niveau du profil est « unbounded » : son haut est inconnu,
+on ne suppose rien (le sommet est considéré pris). Le brouillard au sol n'a ni base ni haut
+mesurés.
 
 Story 12.2 — sommet à sa vraie altitude : les variantes ont été mesurées, mais la règle retenue
 conserve la couverture nuageuse basse de la maille du sommet (ancien critère D1, < 30 %). Cette
@@ -35,14 +36,14 @@ CLOUD_RH_THRESHOLD = 88.0  # humidité relative minimale (%)
 CLOUD_DEWPOINT_SPREAD_MAX = 2.0  # T - Td maximal (°C)
 
 # D4 : le sommet émerge si le haut de couche est au moins 150 m sous lui et si les nuages bas de
-# sa maille restent sous 30 %.
+# sa maille restent sous 30 % ; à 30 % ou plus, le sommet est considéré dans le nuage.
 EMERGENCE_MARGIN_M = 150
+SUMMIT_CLOUD_COVER_MAX = 30.0
 
 # D7 : brouillard / stratus au sol en vallée (sans niveau saturé dans le profil).
 FOG_DEWPOINT_SPREAD_MAX = 1.0  # T - Td 2 m < 1 °C
 FOG_HUMIDITY_MIN = 95.0  # HR 2 m > 95 %
 FOG_WIND_MAX_KMH = 10.0  # vent 10 m < 10 km/h : un vent fort lève le brouillard
-SUMMIT_CLOUD_COVER_MAX = 30.0
 
 LayerKind = Literal["levels", "ground_fog", "unbounded"]
 
@@ -146,34 +147,6 @@ def detect_low_layer(valley: WeatherData) -> LowLayer | None:
         base_m=levels[first].altitude_m,
         top_m=_layer_top_m(levels[last], levels[last + 1]),
         inversion_c=_inversion_above(levels, last),
-    )
-
-
-def profile_at(levels: list[PressureLevelData], altitude_m: int) -> PressureLevelData | None:
-    """Air du profil à une altitude, interpolé linéairement selon le géopotentiel (story 12.2).
-
-    Température, HR et T - Td suivent la droite entre les deux niveaux qui encadrent l'altitude.
-    Au-dessus du dernier niveau, c'est ce niveau : la mesure la plus proche (sommets au-delà de
-    700 hPa, ~3000 m). Sous le premier niveau ou profil vide : None, l'appelant décide.
-    """
-    ordered = sorted(levels, key=lambda lv: lv.altitude_m)
-    if not ordered or altitude_m < ordered[0].altitude_m:
-        return None
-    if altitude_m >= ordered[-1].altitude_m:
-        return ordered[-1]
-    upper_index = next(i for i, lv in enumerate(ordered) if lv.altitude_m > altitude_m)
-    lower, upper = ordered[upper_index - 1], ordered[upper_index]
-    fraction = (altitude_m - lower.altitude_m) / (upper.altitude_m - lower.altitude_m)
-
-    def lerp(low: float, high: float) -> float:
-        return low + fraction * (high - low)
-
-    return PressureLevelData(
-        pressure_hpa=int(round(lerp(lower.pressure_hpa, upper.pressure_hpa))),
-        altitude_m=altitude_m,
-        temperature_c=lerp(lower.temperature_c, upper.temperature_c),
-        relative_humidity=lerp(lower.relative_humidity, upper.relative_humidity),
-        dew_point_spread=lerp(lower.dew_point_spread, upper.dew_point_spread),
     )
 
 

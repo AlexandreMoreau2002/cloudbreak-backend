@@ -105,7 +105,7 @@ Retirés : `score.context.high.stable_window` et `score.context.high.favorable_w
 
 `conditions` gagne deux champs (contrat cassé sans compatibilité, D2) :
 
-- `layer_top_m` : haut de la couche de vallée (`null` si absent ou inconnu) ;
+- `layer_top_m` : haut estimé (interpolé entre niveaux de pression) de la couche basse de la vallée (`null` si absent ou inconnu) ;
 - `valley_inversion_c` : T(850 hPa) − T(2 m en vallée).
 
 `conditions.cloud_base_m` et `cloud_base` (racine) valent désormais la **base de la couche de

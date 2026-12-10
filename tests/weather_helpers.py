@@ -57,7 +57,7 @@ def v0_score(weather: WeatherData, peak_altitude: int) -> ScoreResult:
             inversion_c=weather.temperature_850hpa - weather.temperature_925hpa,
         )
     )
-    return _score_from_layer(layer, False, weather, 1.0, peak_altitude)
+    return _score_from_layer(layer, 0.0, weather, 1.0, peak_altitude)
 
 
 def zone_of(weather: WeatherData) -> ZoneForecast:

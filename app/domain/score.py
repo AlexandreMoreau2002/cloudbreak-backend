@@ -125,17 +125,17 @@ def _blocked(layer: LowLayer | None, valley_inversion_c: float) -> ScoreResult:
 
 def _score_from_layer(
     layer: LowLayer | None,
-    in_cloud: bool,
+    summit_cloud_cover_low: float,
     valley: WeatherData,
     valley_inversion_c: float,
     peak_altitude: int,
-    summit_cloud_cover_low: float | None = None,
 ) -> ScoreResult:
     """Cœur du score, à partir de la couche déjà détectée (couture des tests de non-régression).
 
-    `in_cloud` : le sommet est dans le nuage (cloud_layer.summit_in_cloud).
+    `summit_cloud_cover_low` : couverture nuageuse basse brute de la maille du sommet.
     `valley_inversion_c` : T(850 hPa) - T(2 m en vallée). Entre 0 et 3 °C il est neutre.
     """
+    in_cloud = summit_in_cloud(summit_cloud_cover_low)
     if valley.cloud_cover_low < CLOUD_COVER_LOW_BLOCKING_THRESHOLD:
         return _blocked(layer, valley_inversion_c)
     if layer is None or layer.kind == "unbounded":
@@ -173,10 +173,7 @@ def _score_from_layer(
         summit_in_cloud=in_cloud,
     )
 
-    summit_cover = 100.0 if in_cloud else 0.0
-    if summit_cloud_cover_low is not None:
-        summit_cover = summit_cloud_cover_low
-    emerges = summit_emerges(layer, peak_altitude, summit_cover)
+    emerges = summit_emerges(layer, peak_altitude, summit_cloud_cover_low)
     if (
         final_score >= 70
         and not inversion_absent(layer.inversion_c, valley_inversion_c)
@@ -223,12 +220,10 @@ def calculate_score(summit: WeatherData, valley: WeatherData, peak_altitude: int
     """
     layer = detect_low_layer(valley)
     valley_inversion_c = valley.temperature_850hpa - valley.temperature_2m
-    in_cloud = summit_in_cloud(summit.cloud_cover_low)
     return _score_from_layer(
         layer,
-        in_cloud,
+        summit.cloud_cover_low,
         valley,
         valley_inversion_c,
         peak_altitude,
-        summit_cloud_cover_low=summit.cloud_cover_low,
     )

@@ -27,9 +27,14 @@ STRONG_WIND_KMH = 20.0  # valeur écrite en dur dans _apply_score_caps
 
 
 def gate_of(summit: WeatherData, valley: WeatherData, peak_altitude: int, verdict: str) -> str:
-    """Première porte bloquante, ou plafonds cumulés (« + »), ou score brut sous le seuil."""
+    """Première porte bloquante, plafonds cumulés (« + »), ou score brut sous le seuil.
+
+    G1 lit la vallée effective : elle est bloquante si sa couverture représentative est sous le
+    seuil, valeur déjà projetée dans `valley.cloud_cover_low` par la règle multi-mailles retenue.
+    """
     if verdict == "high":
         return OK
+    # G1 lit la couverture effective calculée par le domaine de vallée multi-mailles.
     if valley.cloud_cover_low < CLOUD_COVER_LOW_BLOCKING_THRESHOLD:
         return G1
     layer = detect_low_layer(valley)
@@ -39,9 +44,8 @@ def gate_of(summit: WeatherData, valley: WeatherData, peak_altitude: int, verdic
         return G3
     if layer.top_m is not None and layer.top_m >= peak_altitude:
         return G4
-    valley_inversion_c = valley.temperature_850hpa - valley.temperature_2m
     caps = []
-    if inversion_absent(layer.inversion_c, valley_inversion_c):
+    if inversion_absent(layer.inversion_c):
         caps.append("C_pas_inversion")
     # haut inconnu (brouillard au sol) : le domaine n'applique pas ce plafond
     if layer.top_m is not None and layer.top_m > peak_altitude - HIGH_MIN_MARGIN_BELOW_SUMMIT:

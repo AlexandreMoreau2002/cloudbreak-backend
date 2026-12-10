@@ -57,8 +57,10 @@ class LowLayer:
     base_m      : altitude MSL du premier niveau saturé (None pour ground_fog)
     top_m       : altitude MSL interpolée où le profil cesse d'être saturé, entre le dernier
                   niveau saturé et le premier non saturé (None si inconnu)
-    inversion_c : T(niveau supérieur) - T(dernier niveau saturé), °C ; pour ground_fog,
-                  T(850 hPa) - T(2 m) ; None si aucun niveau au-dessus
+    inversion_c : mesure du couvercle thermique jugée par
+                  score_components.inversion_absent (seuil 1 °C), T(niveau supérieur) -
+                  T(dernier niveau saturé), °C ; pour ground_fog, T(850 hPa) - T(2 m) ; None si
+                  aucun niveau au-dessus.
     """
 
     kind: LayerKind
@@ -107,11 +109,11 @@ def _layer_top_m(last_saturated: PressureLevelData, first_clear: PressureLevelDa
 
 
 def _inversion_above(levels: list[PressureLevelData], last_saturated: int) -> float:
-    """Température du niveau supérieur moins celle du dernier niveau saturé.
+    """Mesure le couvercle jugé par score_components.inversion_absent (seuil 1 °C).
 
-    Niveau supérieur : 850 hPa s'il est au-dessus de la couche, sinon le premier niveau
-    au-dessus. L'appelant garantit qu'il existe au moins un niveau au-dessus (sinon la couche
-    est « unbounded »).
+    La mesure est la température du niveau supérieur moins celle du dernier niveau saturé. Le
+    niveau supérieur est 850 hPa s'il est au-dessus de la couche, sinon le premier niveau
+    au-dessus. L'appelant garantit qu'il existe un niveau au-dessus.
     """
     above = levels[last_saturated + 1 :]
     reference = next((lv for lv in above if lv.pressure_hpa == 850), above[0])

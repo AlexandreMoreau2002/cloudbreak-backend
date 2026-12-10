@@ -119,7 +119,7 @@ def _context_payload(
             {"layer_top_m": layer_top, "margin_m": layer_gap},
         )
 
-    no_inversion = inversion_absent(result["inversion_delta_c"], result["valley_inversion_c"])
+    no_inversion = inversion_absent(result["inversion_delta_c"])
     conditions = result["conditions"]
     weakest_condition = min(
         (

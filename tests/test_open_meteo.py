@@ -1003,6 +1003,39 @@ async def test_get_forecast_area_un_seul_appel_neuf_coordonnees() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_low_cloud_cover_un_seul_appel_et_une_seule_variable() -> None:
+    client = _area_client(
+        _area_response([_make_hourly(cloud_cover_low=65.0), _make_hourly(cloud_cover_low=75.0)])
+    )
+    provider = OpenMeteoProvider(client=client)
+    points = [
+        AreaPoint(lat=45.1476, lng=5.6395, elevation_m=1862.0),
+        AreaPoint(lat=45.2, lng=5.6, elevation_m=500.0),
+    ]
+
+    result = await provider.get_low_cloud_cover(points, "2026-10-15", "2026-10-15", (12,))
+
+    assert result == {"2026-10-15": {12: [65.0, 75.0]}}
+    assert client.get.await_count == 1
+    params = client.get.call_args.kwargs["params"]
+    assert params["hourly"] == "cloud_cover_low"
+    assert params["latitude"] == "45.1476,45.2"
+
+
+@pytest.mark.asyncio
+async def test_get_low_cloud_cover_cellule_indisponible() -> None:
+    hourly = _make_hourly(cloud_cover_low=65.0)
+    hourly["cloud_cover_low"][12] = None
+    client = _area_client(_area_response([hourly]))
+    provider = OpenMeteoProvider(client=client)
+    point = AreaPoint(lat=45.1476, lng=5.6395, elevation_m=1862.0)
+
+    result = await provider.get_low_cloud_cover([point], "2026-10-15", "2026-10-15", (12,))
+
+    assert result["2026-10-15"][12] == [UnavailableWeather("cloud_cover_low")]
+
+
+@pytest.mark.asyncio
 async def test_get_forecast_area_filtre_les_niveaux_avec_l_altitude_de_chaque_maille() -> None:
     hourlies = [_make_hourly() for _ in range(9)]
     elevations = [1862.0] + [20.0] * 8

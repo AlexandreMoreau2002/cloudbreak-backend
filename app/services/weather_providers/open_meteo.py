@@ -26,10 +26,14 @@ Zone : get_forecast_area / get_week_forecast_area interrogent le sommet et un an
 à 8 km en UN appel (latitude=a,b,... longitude=a,b,... : la réponse est alors une liste).
 
 Story 11.4 — paire sommet + vallée : quand la vallée du sommet est déjà connue (cache de 30 jours
-  côté service), get_forecast_area / get_week_forecast_area reçoivent `valley` et n'interrogent que
-  2 points (sommet + vallée) au lieu de 9 : le poids Open-Meteo d'un appel passe de ~28 à ~6.
+côté service), get_forecast_area / get_week_forecast_area reçoivent `valley` et n'interrogent que
+2 profils complets (sommet + vallée). Le service récupère ensuite les couvertures basses des
+autres mailles avec un appel groupé qui ne demande que `cloud_cover_low`.
+ côté service), get_forecast_area / get_week_forecast_area reçoivent `valley` et n'interrogent que
+ 2 profils complets (sommet + vallée). Le service récupère ensuite les couvertures basses des
+ autres mailles avec un appel groupé qui ne demande que `cloud_cover_low`.
 
-Story 12.2 — niveau 875 hPa
+ Story 12.2 — niveau 875 hPa
   Le quota Open-Meteo est calculé comme lieux x variables / 10 : 31 -> 34 variables. Une zone de
   9 points passe de 27,9 à 30,6, et une paire sommet + vallée de 6,2 à 6,8 (+9,7 %). Le niveau
   875 hPa est optionnel : s'il est incomplet ou invalide, il est écarté sans inventer de valeur.
@@ -86,6 +90,7 @@ OPTIONAL_PRESSURE_LEVELS = frozenset({875})
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT_S = 10.0
 AREA_REQUEST_TIMEOUT_S = 15.0  # 9 coordonnées dans une seule réponse
+LOW_CLOUD_HOURLY_VARIABLES = "cloud_cover_low"
 HourlyPayload = dict[str, list[object]]
 
 
@@ -147,6 +152,7 @@ class OpenMeteoProvider(WeatherProvider):
         start_date: str,
         end_date: str,
         timeout: float = REQUEST_TIMEOUT_S,
+        hourly_variables: str | None = None,
     ) -> list[_LocationPayload]:
         """Un appel Open-Meteo pour un ou plusieurs points (réponse liste si plusieurs).
 
@@ -156,7 +162,7 @@ class OpenMeteoProvider(WeatherProvider):
         params: dict[str, str] = {
             "latitude": ",".join(str(lat) for lat, _ in points),
             "longitude": ",".join(str(lng) for _, lng in points),
-            "hourly": self._hourly_variables(),
+            "hourly": hourly_variables or self._hourly_variables(),
             "start_date": start_date,
             "end_date": end_date,
             "wind_speed_unit": "kmh",
@@ -353,6 +359,45 @@ class OpenMeteoProvider(WeatherProvider):
         return {
             day: {hour: self._cell(payload, indexes, day, hour) for hour in hours} for day in days
         }
+
+    async def get_low_cloud_cover(
+        self,
+        points: Sequence[AreaPoint],
+        start_date: str,
+        end_date: str,
+        hours: tuple[int, ...],
+    ) -> dict[str, dict[int, list[float | UnavailableWeather]]]:
+        """Récupère uniquement la couverture basse, groupée pour toutes les mailles."""
+        if not points:
+            return {}
+        payloads = await self._get_location_payloads(
+            [(point.lat, point.lng) for point in points],
+            start_date,
+            end_date,
+            timeout=REQUEST_TIMEOUT_S,
+            hourly_variables=LOW_CLOUD_HOURLY_VARIABLES,
+        )
+        days = self._week_days(start_date)
+        requested_days = [day for day in days if day <= end_date]
+        result: dict[str, dict[int, list[float | UnavailableWeather]]] = {}
+        for day in requested_days:
+            result[day] = {}
+            for hour in hours:
+                values: list[float | UnavailableWeather] = []
+                for payload in payloads:
+                    try:
+                        index = self._hourly_indexes(payload.hourly).get((day, hour))
+                        raw_values = payload.hourly.get("cloud_cover_low")
+                        if raw_values is None or index is None:
+                            raise WeatherDataIncompleteError("cloud_cover_low")
+                        value = raw_values[index]
+                        if isinstance(value, bool) or not isinstance(value, int | float):
+                            raise WeatherDataIncompleteError("cloud_cover_low")
+                        values.append(float(value))
+                    except (IndexError, WeatherDataIncompleteError, ValueError):
+                        values.append(UnavailableWeather(missing_field="cloud_cover_low"))
+                result[day][hour] = values
+        return result
 
     @staticmethod
     def _week_days(start_date: str) -> list[str]:

@@ -76,6 +76,20 @@ def test_score_brut_sous_le_seuil(with_layer: Callable[[LowLayer | None], None])
     assert gates.gate_of(weather(10.0), weather(), PEAK, "medium") == gates.RAW_SCORE
 
 
+def test_negative_valley_inversion_does_not_cap_with_a_lid(
+    with_layer: Callable[[LowLayer | None], None],
+) -> None:
+    """Une vallée non inversée ne bloque pas un couvercle d'au moins 1 °C."""
+    with_layer(layer(inversion=1.0))
+    assert gates.gate_of(weather(10.0), weather(), PEAK, "medium") == gates.RAW_SCORE
+
+
+def test_weak_lid_adds_no_inversion_cap(with_layer: Callable[[LowLayer | None], None]) -> None:
+    """Un couvercle inférieur à 1 °C déclenche la porte d'absence d'inversion."""
+    with_layer(layer(inversion=0.99))
+    assert gates.gate_of(weather(10.0), weather(), PEAK, "medium") == "C_pas_inversion"
+
+
 def test_sommet_a_30_pour_cent_est_dans_le_nuage(
     with_layer: Callable[[LowLayer | None], None],
 ) -> None:

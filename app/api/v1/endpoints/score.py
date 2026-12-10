@@ -109,9 +109,7 @@ def _build_score_response(
             humidity_pct=float(valley.humidity),
             wind_speed_kmh=float(valley.wind_speed),
             inversion_delta_c=float(result["inversion_delta_c"] or 0.0),
-            inversion_detected=not inversion_absent(
-                result["inversion_delta_c"], result["valley_inversion_c"]
-            ),
+            inversion_detected=not inversion_absent(result["inversion_delta_c"]),
             valley_inversion_c=float(result["valley_inversion_c"]),
             pressure_hpa=float(valley.pressure_msl),
             cloud_cover_low_pct=float(valley.cloud_cover_low),

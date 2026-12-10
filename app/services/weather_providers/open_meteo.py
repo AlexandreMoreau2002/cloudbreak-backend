@@ -12,11 +12,11 @@ Comment on calcule cloud_base — méthode Skew-T :
   ce n'est ni un ciel clair ni une altitude).
 
 Story 11.3 — profil vertical :
-  Huit niveaux (1000, 975, 950, 925, 900, 850, 800, 700 hPa). Un niveau situé sous le sol de la
+  Neuf niveaux (1000, 975, 950, 925, 900, 875, 850, 800, 700 hPa). Un niveau situé sous le sol de la
   maille + 50 m est une extrapolation du modèle : il est écarté (ni scanné, ni exposé), et ses
   variables absentes ne sont pas une donnée manquante. Seule l'altitude du niveau reste critique
   (sans elle on ne sait pas s'il est souterrain). T - Td vient de la formule de Magnus (T, HR) et
-  non de dew_point_{p}hPa : 8 variables de moins par appel, donc moins de quota (voir
+  non de dew_point_{p}hPa : 9 variables de moins par appel, donc moins de quota (voir
   docs/story-11-3-profil-vallee.md).
   L'altitude de référence est le champ `elevation` de la réponse : l'altitude du point demandé
   sur le modèle numérique de terrain 90 m d'Open-Meteo (celle de sa descente d'échelle), et non
@@ -26,8 +26,13 @@ Zone : get_forecast_area / get_week_forecast_area interrogent le sommet et un an
 à 8 km en UN appel (latitude=a,b,... longitude=a,b,... : la réponse est alors une liste).
 
 Story 11.4 — paire sommet + vallée : quand la vallée du sommet est déjà connue (cache de 30 jours
-côté service), get_forecast_area / get_week_forecast_area reçoivent `valley` et n'interrogent que
-2 points (sommet + vallée) au lieu de 9 : le poids Open-Meteo d'un appel passe de ~28 à ~6.
+  côté service), get_forecast_area / get_week_forecast_area reçoivent `valley` et n'interrogent que
+  2 points (sommet + vallée) au lieu de 9 : le poids Open-Meteo d'un appel passe de ~28 à ~6.
+
+Story 12.2 — niveau 875 hPa
+  Le quota Open-Meteo est calculé comme lieux x variables / 10 : 31 -> 34 variables. Une zone de
+  9 points passe de 27,9 à 30,6, et une paire sommet + vallée de 6,2 à 6,8 (+9,7 %). Le niveau
+  875 hPa est optionnel : s'il est incomplet ou invalide, il est écarté sans inventer de valeur.
 
 Aucune valeur par défaut : une donnée utilisée par le calcul absente ou null lève
 WeatherDataIncompleteError (nom du champ), jamais un 0 ou un 5000 inventé. Seul cloud_cover,
@@ -48,6 +53,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date as date_type
 from datetime import datetime, timedelta
+from math import isfinite
 
 import httpx
 
@@ -69,10 +75,13 @@ logger = logging.getLogger(__name__)
 # Les critères Skew-T d'un niveau saturé (HR >= 88 %, T - Td < 2 °C) vivent dans
 # app/domain/cloud_layer.py : la détection de la couche basse y est faite, sur la vallée.
 
-# Niveaux de pression retenus (story 11.3) — la couche de vallée est vers 1000-950 hPa
+# Niveaux de pression retenus (story 11.3 et 12.2) — la couche de vallée est vers 1000-950 hPa
 # 1000 hPa ≈ 100-300m | 975 ≈ 330-500m | 950 ≈ 560-700m | 925 ≈ 800m | 900 ≈ 1000-1150m
-# 850 hPa ≈ 1500m | 800 hPa ≈ 1950m | 700 hPa ≈ 3000m
-PRESSURE_LEVELS = [1000, 975, 950, 925, 900, 850, 800, 700]
+# Entre 900 et 850 hPa, il y a environ 450 m sans mesure ; certaines couches de stratus ne sont
+# saturées qu'à 875 hPa.
+# 875 hPa ≈ 1250-1350m | 850 hPa ≈ 1500m | 800 hPa ≈ 1950m | 700 hPa ≈ 3000m
+PRESSURE_LEVELS = [1000, 975, 950, 925, 900, 875, 850, 800, 700]
+OPTIONAL_PRESSURE_LEVELS = frozenset({875})
 
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT_S = 10.0
@@ -108,7 +117,7 @@ class OpenMeteoProvider(WeatherProvider):
 
     @staticmethod
     def _hourly_variables() -> str:
-        """31 variables : 3 par niveau (T, HR, altitude ; Magnus remplace dew_point) + 7."""
+        """34 variables : 3 par niveau sur neuf niveaux avec 875 hPa + 7 de surface."""
         pressure_vars: list[str] = []
         for p in PRESSURE_LEVELS:
             pressure_vars.extend(
@@ -217,15 +226,30 @@ class OpenMeteoProvider(WeatherProvider):
 
         pressure_levels: list[PressureLevelData] = []
         for p in PRESSURE_LEVELS:
-            geo_height = value(f"geopotential_height_{p}hPa")
+            try:
+                geo_height = value(f"geopotential_height_{p}hPa")
+            except WeatherDataIncompleteError:
+                if p in OPTIONAL_PRESSURE_LEVELS:
+                    continue
+                raise
+            if p in OPTIONAL_PRESSURE_LEVELS and not isfinite(geo_height):
+                continue
             if is_underground(geo_height, elevation_m):
                 continue
-            temp_c = value(f"temperature_{p}hPa")
-            rh = value(f"relative_humidity_{p}hPa")
             try:
+                temp_c = value(f"temperature_{p}hPa")
+                rh = value(f"relative_humidity_{p}hPa")
+                if p in OPTIONAL_PRESSURE_LEVELS and (not isfinite(temp_c) or not isfinite(rh)):
+                    continue
                 dew_point = dew_point_magnus(temp_c, rh)
             except ValueError:
+                if p in OPTIONAL_PRESSURE_LEVELS:
+                    continue
                 raise WeatherDataIncompleteError(f"relative_humidity_{p}hPa") from None
+            except WeatherDataIncompleteError:
+                if p in OPTIONAL_PRESSURE_LEVELS:
+                    continue
+                raise
             pressure_levels.append(
                 PressureLevelData(
                     pressure_hpa=p,

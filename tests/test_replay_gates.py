@@ -74,3 +74,11 @@ def test_brouillard_sans_haut_de_couche(with_layer: Callable[[LowLayer | None], 
 def test_score_brut_sous_le_seuil(with_layer: Callable[[LowLayer | None], None]) -> None:
     with_layer(layer())
     assert gates.gate_of(weather(10.0), weather(), PEAK, "medium") == gates.RAW_SCORE
+
+
+def test_sommet_a_30_pour_cent_est_dans_le_nuage(
+    with_layer: Callable[[LowLayer | None], None],
+) -> None:
+    with_layer(layer())
+    assert gates.gate_of(weather(29.9), weather(), PEAK, "low") == gates.RAW_SCORE
+    assert gates.gate_of(weather(30.0), weather(), PEAK, "low") == "C_sommet_dans_nuage"

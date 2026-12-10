@@ -43,8 +43,8 @@ def v0_score(weather: WeatherData, peak_altitude: int) -> ScoreResult:
     """Score V0 rejoué sur la formule V1 : couche d'épaisseur nulle à `cloud_base`.
 
     Mapping de la table de non-régression : base = haut de couche = cloud_base, inversion =
-    T850 - T925, humidité/vent/pression/nuages bas de la « vallée » = `weather`, nuages bas du
-    sommet = 0 %, indicateur de vallée neutre (entre 0 et 3 °C). Seule la formule d'émergence
+    T850 - T925, humidité/vent/pression/nuages bas de la « vallée » = `weather`, sommet hors du
+    nuage, indicateur de vallée neutre (entre 0 et 3 °C). Seule la formule d'émergence
     et le cœur du score sont exercés, pas la détection de couche.
     """
     layer = (
@@ -57,7 +57,7 @@ def v0_score(weather: WeatherData, peak_altitude: int) -> ScoreResult:
             inversion_c=weather.temperature_850hpa - weather.temperature_925hpa,
         )
     )
-    return _score_from_layer(layer, 0.0, weather, 1.0, peak_altitude)
+    return _score_from_layer(layer, False, weather, 1.0, peak_altitude)
 
 
 def zone_of(weather: WeatherData) -> ZoneForecast:

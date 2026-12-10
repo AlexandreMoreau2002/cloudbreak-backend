@@ -1030,7 +1030,7 @@ class TestCalculateScoreV1:
         assert result["verdict"] == "high"
         assert result["score"] >= 70
         assert result["cloud_base"] == 800
-        assert result["layer_top"] == 1000
+        assert result["layer_top"] == 856
         assert result["summit_emerges"] is True
         assert result["ground_fog"] is False
         assert result["inversion_delta_c"] == 4.0  # T(850) - T(dernier niveau saturé)
@@ -1056,14 +1056,20 @@ class TestCalculateScoreV1:
         assert result["layer_top"] is None
         assert result["summit_emerges"] is False
 
-    def test_layer_top_at_or_above_the_summit_is_blocked(self) -> None:
+    def test_interpolated_layer_top_below_a_clear_summit_is_not_blocked(self) -> None:
         taken = self.valley(pressure_levels=self.profile(top_altitude=self.PEAK))
         result = calculate_score(self.summit(), taken, self.PEAK)
-        assert (result["score"], result["verdict"]) == (0, "none")
-        assert result["layer_top"] == self.PEAK
+        assert result["layer_top"] == 1108
+        assert result["verdict"] == "high"
 
     def test_layer_top_inside_the_margin_is_capped_and_not_high(self) -> None:
-        close = self.valley(pressure_levels=self.profile(top_altitude=self.PEAK - 100))
+        close = self.valley(
+            pressure_levels=[
+                self.lvl(925, 1600, 5.0, 95.0, 0.5),
+                self.lvl(900, self.PEAK - 100, 7.0, 95.0, 2.1),
+                self.lvl(850, 2200, 9.0, 60.0, 8.0),
+            ]
+        )
         result = calculate_score(self.summit(), close, self.PEAK)
         assert result["score"] <= 55
         assert result["verdict"] != "high"

@@ -5,6 +5,7 @@ from app.domain.cloud_layer import (
     LowLayer,
     detect_low_layer,
     is_saturated,
+    profile_at,
     summit_emerges,
 )
 from app.domain.weather_types import PressureLevelData, WeatherData
@@ -82,7 +83,7 @@ class TestDetectLowLayer:
         assert layer is not None
         assert layer.kind == "levels"
         assert layer.base_m == 294
-        assert layer.top_m == 925
+        assert layer.top_m == 754
         assert layer.inversion_c == pytest.approx(4.4)
 
     def test_layer_starts_above_the_lowest_level(self) -> None:
@@ -91,7 +92,7 @@ class TestDetectLowLayer:
         )
         layer = detect_low_layer(weather)
         assert layer is not None
-        assert (layer.base_m, layer.top_m) == (500, 708)
+        assert (layer.base_m, layer.top_m) == (500, 544)
         assert layer.inversion_c == pytest.approx(3.0)  # T(850) - T(975)
 
     def test_only_the_first_contiguous_run_is_the_layer(self) -> None:
@@ -105,7 +106,7 @@ class TestDetectLowLayer:
         )
         layer = detect_low_layer(weather)
         assert layer is not None
-        assert (layer.base_m, layer.top_m) == (294, 500)
+        assert (layer.base_m, layer.top_m) == (294, 337)
 
     def test_inversion_uses_first_level_above_when_850_is_inside_the_layer(self) -> None:
         weather = valley(
@@ -113,7 +114,7 @@ class TestDetectLowLayer:
         )
         layer = detect_low_layer(weather)
         assert layer is not None
-        assert layer.top_m == 1950
+        assert layer.top_m == 1595
         assert layer.inversion_c == pytest.approx(3.0)  # T(800) - T(850)
 
     def test_negative_inversion_is_kept_as_measured(self) -> None:
@@ -123,6 +124,30 @@ class TestDetectLowLayer:
         layer = detect_low_layer(weather)
         assert layer is not None
         assert layer.inversion_c == pytest.approx(-1.7)
+
+    def test_interpolated_top_uses_the_first_rh_threshold_crossing(self) -> None:
+        weather = valley(
+            [
+                level(925, 800, 5.0, 95.0, 0.5),
+                level(900, 1000, 7.0, 87.0, 1.0),
+                level(850, 1500, 9.0, 60.0, 8.0),
+            ]
+        )
+        layer = detect_low_layer(weather)
+        assert layer is not None
+        assert layer.top_m == 975
+
+    def test_interpolated_top_uses_the_first_dewpoint_spread_crossing(self) -> None:
+        weather = valley(
+            [
+                level(925, 800, 5.0, 95.0, 0.5),
+                level(900, 1000, 7.0, 90.0, 2.5),
+                level(850, 1500, 9.0, 60.0, 8.0),
+            ]
+        )
+        layer = detect_low_layer(weather)
+        assert layer is not None
+        assert layer.top_m == 950
 
     def test_layer_open_to_the_top_is_unbounded(self) -> None:
         weather = valley([dry(925, 925, 3.0), sat(850, 1500, 0.0), sat(700, 3000, -8.0)])
@@ -199,3 +224,27 @@ class TestSummitEmerges:
     def test_unknown_top_never_emerges(self) -> None:
         assert not summit_emerges(self.layer(None, "ground_fog"), 1901, 0.0)
         assert not summit_emerges(self.layer(None, "unbounded"), 1901, 0.0)
+
+
+class TestProfileAt:
+    def test_empty_profile_and_summit_below_first_level_return_none(self) -> None:
+        assert profile_at([], 1000) is None
+        assert profile_at([level(950, 1200, 4.0, 90.0, 1.0)], 1199) is None
+
+    def test_summit_on_a_level_returns_that_level(self) -> None:
+        levels = [level(950, 1200, 4.0, 90.0, 1.0), level(900, 1600, 8.0, 70.0, 5.0)]
+        assert profile_at(levels, 1200) == levels[0]
+
+    def test_summit_above_last_level_uses_the_last_level(self) -> None:
+        last = level(900, 1600, 8.0, 70.0, 5.0)
+        assert profile_at([level(950, 1200, 4.0, 90.0, 1.0), last], 1901) == last
+
+    def test_interpolates_temperature_humidity_and_spread(self) -> None:
+        air = profile_at(
+            [level(950, 1200, 4.0, 90.0, 1.0), level(900, 1600, 8.0, 70.0, 5.0)],
+            1400,
+        )
+        assert air is not None
+        assert air.temperature_c == pytest.approx(6.0)
+        assert air.relative_humidity == pytest.approx(80.0)
+        assert air.dew_point_spread == pytest.approx(3.0)

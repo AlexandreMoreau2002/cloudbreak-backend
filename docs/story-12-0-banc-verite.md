@@ -54,5 +54,64 @@ prévision (`data/bench/forecast/`) ne se recréent pas : ne jamais les supprime
 
 ## Premiers chiffres
 
-Renseignés après le premier passage complet (tâche 13 du plan) : calibrage, puis V0 / V1 /
-repère sur le réglage et la validation, avec la répartition des mers ratées par porte.
+Premier passage complet le 2026-12-09, alerte à partir de `high`, créneaux de 9, 12 et 15 h.
+
+### Calibrage
+
+`replay_score.py truth-check` compare la règle automatique aux 43 étiquettes webcam.
+
+| Webcam \ règle automatique | mer sûre | pas de mer sûre | douteux |
+|---|---|---|---|
+| mer visible du sommet | 6 | 1 | 1 |
+| sommet dans le nuage | 0 | 9 | 2 |
+| ciel dégagé | 2 | 13 | 2 |
+| incertain | 1 | 2 | 4 |
+
+Avec les seuils retenus (sec ≤ 85 %, nuage ≥ 97 %), la règle tranche 31 des 36 cas nets et
+s'accorde avec la webcam sur 28 d'entre eux (90 %). Elle passe donc la règle d'acceptation (90 %
+d'accord, 50 % de couverture). Quand une étiquette webcam existe, c'est elle qui fait foi.
+
+### Réglage (2026-10-01 → 2026-12-07)
+
+1020 créneaux : 149 mers sûres, 703 pas de mer sûres, 168 douteux.
+
+| Méthode | Mers détectées | Annonces justes |
+|---|---|---|
+| V0 (score d'avant l'Epic 11) | 0 / 149 (0 %) | aucune annonce |
+| V1 (score actuel) | 39 / 149 (26 %) | 39 / 48 (81 %) |
+| Repère (méthode de l'étude) | 60 / 149 (40 %) | 60 / 94 (64 %) |
+
+V1 par bassin : Annecy 45 %, Genève 33 %, Clermont 32 %, Chambéry 15 %, Grenoble 9 %. Les 9
+fausses alertes tombent toutes à 9 h.
+
+### Validation (2025-11-01 → 2025-12-31)
+
+915 créneaux : 118 mers sûres, 625 pas de mer sûres, 172 douteux.
+
+| Méthode | Mers détectées | Annonces justes |
+|---|---|---|
+| V0 | 0 / 118 (0 %) | 0 / 1 |
+| V1 | 38 / 118 (32 %) | 38 / 51 (75 %) |
+| Repère | 67 / 118 (57 %) | 67 / 103 (65 %) |
+
+V1 par bassin : Genève 42 %, Annecy 38 %, Chambéry 33 %, Clermont 17 %, Grenoble 6 %. Sur les 13
+fausses alertes, 7 tombent à Chambéry et 8 à 9 h.
+
+### Pourquoi V1 rate des mers
+
+La porte est la première condition qui bloque l'alerte, dans l'ordre de `scripts/replay/gates.py`.
+Quand deux plafonds tombent sur le même créneau, la ligne les nomme tous les deux.
+
+| Porte | Réglage (110 ratées) | Validation (80 ratées) | Story |
+|---|---|---|---|
+| G1 maille de vallée sans nuages bas | 38 | 37 | 12.1 |
+| Plafond « pas d'inversion », seul | 13 | 17 | 12.3 |
+| Plafonds « pas d'inversion » et « sommet dans le nuage » | 22 | 3 | 12.2, 12.3 |
+| Plafond « sommet dans le nuage », seul | 4 | 1 | 12.2 |
+| G2 aucune couche saturée | 20 | 12 | 12.2 (875 hPa), 12.4, 12.5 |
+| G4 couche au-dessus du sommet | 7 | 2 | 12.2 (haut interpolé) |
+| Autres (G3, vallée < 55 %, marge D4, score brut) | 6 | 8 | — |
+
+La vallée lue sur une seule maille, souvent un lac ou un fond sans nuage dans le modèle, explique
+à elle seule un tiers des mers ratées sur les deux jeux. Le jeu de test (2026-01-01 → 2026-03-31)
+est capturé mais reste fermé jusqu'à la recette (12.7).

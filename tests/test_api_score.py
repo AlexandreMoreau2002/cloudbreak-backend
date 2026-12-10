@@ -159,13 +159,13 @@ async def test_score_retourne_200_avec_jwt_valide(auth_override: None) -> None:
     assert data["peak_region"] == "Massif du Mont-Blanc"
     assert data["label_code"] == "score.label.high"
     assert data["context_code"] == "score.context.high.summit_emerges"
-    assert data["context_params"] == {"layer_top_m": 1000, "margin_m": 500}
+    assert data["context_params"] == {"layer_top_m": 820, "margin_m": 680}
     assert data["optimal_window_start"]
     assert data["optimal_window_end"]
     assert data["sunrise"]
     assert isinstance(data["stability_hours"], int)
     assert data["conditions"]["cloud_base_m"] == 800
-    assert data["conditions"]["layer_top_m"] == 1000
+    assert data["conditions"]["layer_top_m"] == 820
     assert data["conditions"]["valley_inversion_c"] == 5.0
     assert data["conditions"]["humidity_pct"] == 85.0
     assert data["conditions"]["wind_speed_kmh"] == 8.0

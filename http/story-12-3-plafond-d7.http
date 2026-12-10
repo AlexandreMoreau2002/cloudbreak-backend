@@ -1,0 +1,10 @@
+### Score — vérifier le contrat inversion_detected
+# Variables attendues par REST Client : renseigner un jeton et un sommet de test.
+@baseUrl = {{$dotenv CLOUDBREAK_BASE_URL}}
+@token = {{$dotenv CLOUDBREAK_TOKEN}}
+@peakId = {{$dotenv CLOUDBREAK_PEAK_ID}}
+@date = {{$dotenv CLOUDBREAK_DATE}}
+
+GET {{baseUrl}}/api/v1/score?peak_id={{peakId}}&date={{date}}&hour=6
+Authorization: Bearer {{token}}
+Accept: application/json

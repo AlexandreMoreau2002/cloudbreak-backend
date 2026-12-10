@@ -196,5 +196,5 @@ async def test_moucherotte_6_december_is_high_since_the_summit_emerges(
     assert body["score"] == 95
     assert body["verdict"] == "high"
     assert body["context_code"] == "score.context.high.summit_emerges"
-    assert body["context_params"] == {"layer_top_m": 925, "margin_m": 976}
-    assert body["conditions"]["layer_top_m"] == 925
+    assert body["context_params"] == {"layer_top_m": 804, "margin_m": 1097}
+    assert body["conditions"]["layer_top_m"] == 804

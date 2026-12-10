@@ -80,21 +80,21 @@ def _row(
 def test_ensoleillement_retrouve_la_vallee_par_coordonnees() -> None:
     sunshine = sunshine_by_hour(_fixture(_document(sunshine=[2000])))
 
-    assert sunshine[("2026-12-01", 12)] == (2000.0, 2000.0)
+    assert sunshine[("2026-12-01", 12, None)] == (2000.0, 2000.0)
 
 
 def test_ensoleillement_absent_ou_nul_devient_none() -> None:
     absent = sunshine_by_hour(_fixture(_document()))
     nul = sunshine_by_hour(_fixture(_document(sunshine=[None])))
 
-    assert absent[("2026-12-01", 12)] == (None, None)
-    assert nul[("2026-12-01", 12)] == (None, None)
+    assert absent[("2026-12-01", 12, None)] == (None, None)
+    assert nul[("2026-12-01", 12, None)] == (None, None)
 
 
 def test_combine_rattrape_une_alerte() -> None:
     primary = [_row(verdict="low")]
     second = [_row(verdict="high", model="meteoswiss_icon_ch2")]
-    sunshine = {(45.0, 5.0, "2026-12-01", 12): (2000.0, 100.0)}
+    sunshine = {(45.0, 5.0, "2026-12-01", 12, 1): (2000.0, 100.0)}
 
     rows, fallback = combine(primary, second, sunshine, "ensoleillement")
 
@@ -108,7 +108,7 @@ def test_combine_rattrape_une_alerte() -> None:
 def test_combine_utilise_une_ligne_surface_sans_verdict_v1() -> None:
     primary = [_row(verdict="low")]
     second = [_row(verdict=None, model="meteoswiss_icon_ch2")]
-    sunshine = {(45.0, 5.0, "2026-12-01", 12): (2000.0, 100.0)}
+    sunshine = {(45.0, 5.0, "2026-12-01", 12, 1): (2000.0, 100.0)}
 
     rows, fallback = combine(primary, second, sunshine, "ensoleillement")
 
@@ -141,7 +141,7 @@ def test_combine_reconnait_une_retenue_et_une_ligne_indisponible() -> None:
     second_unavailable = replace(
         unavailable, model="meteoswiss_icon_ch2", variant="meteoswiss_icon_ch2"
     )
-    sunshine = {(45.0, 5.0, "2026-12-01", 12): (2000.0, 100.0)}
+    sunshine = {(45.0, 5.0, "2026-12-01", 12, 1): (2000.0, 100.0)}
 
     rows, fallback = combine(
         [retained, unavailable],

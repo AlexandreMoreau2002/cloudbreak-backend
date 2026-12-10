@@ -39,6 +39,8 @@ from pathlib import Path
 from datetime import datetime
 from dataclasses import asdict, replace
 
+from app.domain.model_consensus import RULES
+
 from replay.cases import LABELS, load_cases
 from replay.consensus import combine, sunshine_by_hour, surface_rows_all
 from replay.truth_sources import load_webcam_labels
@@ -84,7 +86,6 @@ from replay.engine import (
     missing_pressure_levels,
     replay_fixture,
 )
-from app.domain.model_consensus import RULES
 from replay.report import (
     alert_summary,
     metrics_report,
@@ -273,11 +274,15 @@ async def run_truth(args: argparse.Namespace) -> str:
         ]
         second_fixtures = [fixture for fixture in second_fixtures if fixture.dates]
         second_rows = surface_rows_all(second_fixtures, args.hours)
-        sunshine: dict[tuple[float, float, str, int], tuple[float | None, float | None]] = {}
+        sunshine: dict[
+            tuple[float, float, str, int, int | None], tuple[float | None, float | None]
+        ] = {}
         for fixture in second_fixtures:
-            for (date, hour), values in sunshine_by_hour(fixture).items():
+            for (date, hour, horizon), values in sunshine_by_hour(fixture).items():
                 if date in fixture.dates:
-                    sunshine[(round(fixture.lat, 3), round(fixture.lng, 3), date, hour)] = values
+                    sunshine[
+                        (round(fixture.lat, 3), round(fixture.lng, 3), date, hour, horizon)
+                    ] = values
         rows, fallback_hours = combine(
             rows, second_rows, sunshine, args.consensus, second_model=args.second_model
         )

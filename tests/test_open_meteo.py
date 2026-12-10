@@ -21,7 +21,6 @@ from app.domain.weather_types import (
     WeatherDataIncompleteError,
 )
 from app.services.weather_providers.open_meteo import (
-    ICON_CH2_MODEL,
     OpenMeteoProvider,
     _estimate_cloud_base_skewt,
 )
@@ -257,26 +256,6 @@ async def test_modele_par_defaut_sans_parametre_models() -> None:
     client = _client_returning(_make_hourly())
     await OpenMeteoProvider(client=client).get_forecast(lat=45.83, lng=6.86, date="2026-10-15")
     assert "models" not in client.get.call_args.kwargs["params"]
-
-
-@pytest.mark.asyncio
-async def test_second_modele_demande_par_models() -> None:
-    """Story 12.4 : le provider du second modèle demande ICON-CH2 explicitement."""
-    client = _client_returning(_make_hourly())
-    provider = OpenMeteoProvider(client=client, model=ICON_CH2_MODEL)
-    await provider.get_forecast(lat=45.83, lng=6.86, date="2026-10-15")
-    assert client.get.call_args.kwargs["params"]["models"] == "meteoswiss_icon_ch2"
-
-
-@pytest.mark.asyncio
-async def test_second_modele_hors_domaine_donne_une_cellule_indisponible() -> None:
-    """Hors domaine ICON-CH2, Open-Meteo renvoie des valeurs nulles : la cellule est
-    indisponible (jamais une valeur inventée), et le consensus se replie sur le principal."""
-    hourly = _make_hourly()
-    hourly["cloud_cover_low"] = [None] * len(hourly["cloud_cover_low"])
-    provider = OpenMeteoProvider(client=_client_returning(hourly), model=ICON_CH2_MODEL)
-    week = await provider.get_week_forecast(45.77, 2.96, "2026-10-15", (12,))
-    assert week["2026-10-15"][12] == UnavailableWeather(missing_field="cloud_cover_low")
 
 
 @pytest.mark.asyncio

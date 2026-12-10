@@ -1,20 +1,25 @@
-"""Assemblage de deux modèles pour le banc de vérité, sans appel réseau."""
+"""Assemblage de deux modèles pour le banc de vérité, sans appel réseau.
 
-from collections.abc import Sequence
-from dataclasses import replace
-from datetime import date as date_type
+À faire au rebase sur la 12.1 : prendre la vallée de la ligne du principal
+(`choose_valley`) et non `select_valley`, pour lire le second modèle à la même vallée.
+"""
+
 from typing import Any
+from dataclasses import replace
+from collections.abc import Sequence
+from datetime import date as date_type
 
-from app.services.weather import _valley_index
-from app.domain.model_consensus import PRIMARY_ONLY, ModelOpinion, consensus_verdict
 from app.domain.weather_types import AreaPoint
+from app.domain.valley_profile import select_valley
+from app.domain.model_consensus import PRIMARY_ONLY, ModelOpinion, consensus_verdict
 
 from .engine import Fixture, ReplayRow
 
 
 Sunshine = tuple[float | None, float | None]
-SunshineHourKey = tuple[str, int]
-SunshineKey = tuple[float, float, str, int]
+RawSunshineHourKey = tuple[str, int]
+SunshineHourKey = tuple[str, int, int | None]
+SunshineKey = tuple[float, float, str, int, int | None]
 RowKey = tuple[float, float, str, int, int | None]
 
 
@@ -32,7 +37,7 @@ def _point_key(lat: object, lng: object) -> tuple[float, float] | None:
     return (latitude, longitude)
 
 
-def _hour_key(timestamp: object) -> SunshineHourKey | None:
+def _hour_key(timestamp: object) -> RawSunshineHourKey | None:
     if not isinstance(timestamp, str) or len(timestamp) < 13:
         return None
     try:
@@ -41,7 +46,7 @@ def _hour_key(timestamp: object) -> SunshineHourKey | None:
         return None
 
 
-def _sunshine(hourly: object) -> dict[SunshineHourKey, float | None]:
+def _sunshine(hourly: object) -> dict[RawSunshineHourKey, float | None]:
     if not isinstance(hourly, dict):
         return {}
     times = hourly.get("time")
@@ -64,6 +69,7 @@ def sunshine_by_hour(fixture: Fixture) -> dict[SunshineHourKey, Sunshine]:
 
     response_by_point: dict[tuple[float, float], dict[str, Any]] = {}
     area_points: list[AreaPoint] = []
+    summit_point = _point_key(fixture.lat, fixture.lng)
     for position, raw_point in enumerate(raw_points):
         if not isinstance(raw_point, dict) or position >= len(responses):
             continue
@@ -73,10 +79,9 @@ def sunshine_by_hour(fixture: Fixture) -> dict[SunshineHourKey, Sunshine]:
             continue
         response_by_point[point] = response
         elevation = _number(response.get("elevation"))
-        if elevation is not None and (position == 0 or point != (fixture.lat, fixture.lng)):
+        if elevation is not None and point != summit_point:
             area_points.append(AreaPoint(lat=point[0], lng=point[1], elevation_m=elevation))
 
-    summit_point = _point_key(fixture.lat, fixture.lng)
     if summit_point is None or not area_points:
         return {}
     summit_response = response_by_point.get(summit_point)
@@ -84,12 +89,20 @@ def sunshine_by_hour(fixture: Fixture) -> dict[SunshineHourKey, Sunshine]:
     if summit_elevation is None:
         return {}
     area_points.insert(0, AreaPoint(fixture.lat, fixture.lng, summit_elevation))
-    valley = area_points[_valley_index(area_points)]
+    valley = area_points[select_valley(area_points)]
     summit_values = _sunshine(summit_response.get("hourly") if summit_response else None)
     valley_response = response_by_point.get((valley.lat, valley.lng))
     valley_values = _sunshine(valley_response.get("hourly") if valley_response else None)
     keys = set(summit_values) | set(valley_values)
-    return {key: (summit_values.get(key), valley_values.get(key)) for key in keys}
+    return {
+        (
+            *key,
+            (date_type.fromisoformat(key[0]) - date_type.fromisoformat(fixture.issued)).days
+            if fixture.issued is not None
+            else None,
+        ): (summit_values.get(key), valley_values.get(key))
+        for key in keys
+    }
 
 
 def surface_rows(fixture: Fixture, hours: Sequence[int]) -> list[ReplayRow]:
@@ -118,12 +131,16 @@ def surface_rows(fixture: Fixture, hours: Sequence[int]) -> list[ReplayRow]:
     )
     if summit is None or len(locations) < 2:
         return []
-    valley = locations[_valley_index([point for point, _ in locations])]
+    valley = locations[select_valley([point for point, _ in locations])]
     sunshine = sunshine_by_hour(fixture)
     rows: list[ReplayRow] = []
     for date in fixture.dates:
         for hour in hours:
-            key = (date, hour)
+            horizon = None
+            if fixture.issued is not None:
+                horizon = date_type.fromisoformat(date) - date_type.fromisoformat(fixture.issued)
+                horizon = horizon.days
+            key = (date, hour, horizon)
             summit_hourly = summit[1].get("hourly", {})
             valley_hourly = valley[1].get("hourly", {})
             summit_times = summit_hourly.get("time", []) if isinstance(summit_hourly, dict) else []
@@ -212,7 +229,13 @@ def combine(
     for primary in primary_rows:
         second = second_by_key.get(_row_key(primary))
         sunshine_values = sunshine.get(
-            (round(primary.lat, 3), round(primary.lng, 3), primary.date, primary.hour)
+            (
+                round(primary.lat, 3),
+                round(primary.lng, 3),
+                primary.date,
+                primary.hour,
+                primary.horizon_days,
+            )
         )
         second_available = (
             second is not None

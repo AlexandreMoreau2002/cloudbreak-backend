@@ -3,7 +3,7 @@ Tests du service météo avec cache Redis.
 
 Ce service :
 1. Reçoit une demande de prévision (lat, lng, date, hour)
-2. Vérifie le cache Redis (clé weather:v2:{lat}:{lng}:{date}:{hour}, TTL 30min)
+2. Vérifie le cache Redis (clé weather:v3:{lat}:{lng}:{date}:{hour}, TTL 30min)
 3. Si cache HIT → retourne les données sans appeler l'API externe
 4. Si cache MISS → appelle le WeatherProvider, stocke en cache, retourne
 """
@@ -19,12 +19,18 @@ from app.domain.weather_types import (
     ForecastArea,
     PressureLevelData,
     UnavailableWeather,
+    ValleyCache,
     WeatherData,
     WeatherDataIncompleteError,
     WeekForecastArea,
     ZoneForecast,
 )
-from app.services.weather import VALLEY_CACHE_TTL, WEEK_CACHE_TTL_DEGRADED, WeatherService
+from app.services.weather import (
+    VALLEY_CACHE_TTL,
+    WEEK_CACHE_TTL_DEGRADED,
+    WeatherService,
+    _zone_from_area,
+)
 
 
 SAMPLE_WEATHER = WeatherData(
@@ -326,6 +332,61 @@ def _read_keys(redis: MagicMock) -> list[str]:
     return [call.args[0] for call in redis.get.call_args_list]
 
 
+class TestZoneFromArea:
+    def test_vallee_effective_garde_le_profil_de_la_plus_basse(self) -> None:
+        weather = _area_weather(
+            {
+                1: WeatherData(**{**asdict(SAMPLE_WEATHER), "cloud_cover_low": 80.0}),
+                2: WeatherData(**{**asdict(SAMPLE_WEATHER), "cloud_cover_low": 100.0}),
+                3: WeatherData(**{**asdict(SAMPLE_WEATHER), "cloud_cover_low": 20.0}),
+            }
+        )
+
+        result = _zone_from_area(AREA_POINTS, weather)
+
+        assert isinstance(result, ZoneForecast)
+        assert result.valley_point == AREA_POINTS[2]
+        assert result.valley.cloud_cover_low == 100.0
+
+    def test_maille_basse_indisponible_est_ignoree(self) -> None:
+        unavailable = UnavailableWeather("cloud_cover_low")
+        weather = _area_weather({VALLEY_INDEX: unavailable, 3: SAMPLE_WEATHER})
+
+        result = _zone_from_area(AREA_POINTS, weather)
+
+        assert isinstance(result, ZoneForecast)
+        assert result.valley_point == AREA_POINTS[3]
+
+    def test_sommet_indisponible_est_renvoye(self) -> None:
+        unavailable = UnavailableWeather("cloud_cover_low")
+        result = _zone_from_area(
+            AREA_POINTS, [unavailable, SAMPLE_WEATHER, SAMPLE_WEATHER, SAMPLE_WEATHER]
+        )
+        assert result == unavailable
+
+    def test_vallee_indisponible_est_renvoyee(self) -> None:
+        unavailable = UnavailableWeather("pressure_msl")
+        weather = _area_weather({index: unavailable for index in range(1, len(AREA_POINTS))})
+        result = _zone_from_area(AREA_POINTS, weather)
+        assert result == unavailable
+
+    def test_vallee_effective_et_point_de_vallee(self) -> None:
+        weather = _area_weather(
+            {
+                1: WeatherData(**{**asdict(SAMPLE_WEATHER), "cloud_cover_low": 0.0}),
+                2: WeatherData(**{**asdict(SAMPLE_WEATHER), "cloud_cover_low": 80.0}),
+                3: WeatherData(**{**asdict(SAMPLE_WEATHER), "cloud_cover_low": 100.0}),
+            }
+        )
+        result = _zone_from_area(AREA_POINTS, weather)
+        assert isinstance(result, ZoneForecast)
+        assert result.valley_point == AREA_POINTS[2]
+        assert result.valley.cloud_cover_low == 80.0
+        assert result.valley == WeatherData(
+            **{**asdict(weather[2]), "cloud_cover_low": 80.0}  # type: ignore[arg-type]
+        )
+
+
 class TestForecastAreaCache:
     @pytest.mark.asyncio
     async def test_retourne_le_sommet_et_la_vallee_la_plus_basse(
@@ -350,7 +411,7 @@ class TestForecastAreaCache:
 
         await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
 
-        key = "weather:v2:area:45.1476:5.6395:2026-10-15:12"
+        key = "weather:v3:area:45.1476:5.6395:2026-10-15:12"
         assert _read_keys(mock_redis)[0] == key
         assert _stored(mock_redis)[key][0] == 1800
 
@@ -360,7 +421,7 @@ class TestForecastAreaCache:
     ) -> None:
         service, provider = _area_service(mock_redis)
         first = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
-        stored = _stored(mock_redis)["weather:v2:area:45.1476:5.6395:2026-10-15:12"][1]
+        stored = _stored(mock_redis)["weather:v3:area:45.1476:5.6395:2026-10-15:12"][1]
         mock_redis.get = AsyncMock(return_value=stored.encode())
 
         second = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
@@ -380,7 +441,7 @@ class TestForecastAreaCache:
         valley = WeatherData(**{**asdict(VALLEY_WEATHER), "pressure_levels": [level]})
         service, _ = _area_service(mock_redis, {VALLEY_INDEX: valley})
         await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
-        stored = _stored(mock_redis)["weather:v2:area:45.1476:5.6395:2026-10-15:12"][1]
+        stored = _stored(mock_redis)["weather:v3:area:45.1476:5.6395:2026-10-15:12"][1]
         mock_redis.get = AsyncMock(return_value=stored.encode())
 
         zone = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
@@ -396,7 +457,7 @@ class TestForecastAreaCache:
 
         assert zone.valley == VALLEY_WEATHER
         provider.get_forecast_area.assert_awaited_once()
-        assert "weather:v2:area:45.1476:5.6395:2026-10-15:12" in _stored(mock_redis)
+        assert "weather:v3:area:45.1476:5.6395:2026-10-15:12" in _stored(mock_redis)
 
     @pytest.mark.asyncio
     async def test_sommet_incomplet_leve_weather_data_incomplete_sans_cache(
@@ -420,11 +481,9 @@ class TestForecastAreaCache:
             mock_redis, {VALLEY_INDEX: UnavailableWeather(missing_field="cloud_cover_low")}
         )
 
-        with pytest.raises(WeatherDataIncompleteError) as error:
-            await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+        zone = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
 
-        assert error.value.field == "cloud_cover_low"
-        assert not any(":area:" in key for key in _stored(mock_redis))
+        assert zone.valley_point == AREA_POINTS[3]
 
     @pytest.mark.asyncio
     async def test_maille_incomplete_hors_vallee_est_ignoree(self, mock_redis: MagicMock) -> None:
@@ -450,6 +509,22 @@ class TestForecastAreaCache:
         zone = await service.get_forecast_area(45.1, 5.6, "2026-10-15", 6)
 
         assert zone.valley_point == zone.summit_point == low_summit
+        assert not provider.get_low_cloud_cover.called
+
+    @pytest.mark.asyncio
+    async def test_couverture_basse_indisponible_est_ignoree(self) -> None:
+        redis = _redis_with({VALLEY_KEY: json.dumps(asdict(VALLEY_PROFILE)).encode()})
+        service, provider = _pair_service(redis)
+        provider.get_low_cloud_cover.return_value = {
+            "2026-10-15": {
+                12: [UnavailableWeather("cloud_cover_low")] + [40.0] * (len(RING_POINTS) - 2)
+            }
+        }
+
+        zone = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert isinstance(zone, ZoneForecast)
+        assert zone.valley_point == VALLEY_POINT
 
 
 class TestWeekForecastAreaCache:
@@ -474,7 +549,7 @@ class TestWeekForecastAreaCache:
 
         await service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 12))
 
-        key = "weather:v2:area:week:45.1476:5.6395:2026-10-12"
+        key = "weather:v3:area:week:45.1476:5.6395:2026-10-12"
         assert _read_keys(mock_redis)[0] == key
         assert _stored(mock_redis)[key][0] == 1800
 
@@ -500,10 +575,10 @@ class TestWeekForecastAreaCache:
 
         day = week["2026-10-12"]
         assert day[6] == UnavailableWeather(missing_field="wind_speed_10m")
-        assert day[8] == UnavailableWeather(missing_field="time")
+        assert isinstance(day[8], ZoneForecast)
         assert isinstance(day[10], ZoneForecast)  # maille hors vallée ignorée
         assert isinstance(day[12], ZoneForecast)
-        week_key = "weather:v2:area:week:45.1476:5.6395:2026-10-12"
+        week_key = "weather:v3:area:week:45.1476:5.6395:2026-10-12"
         assert _stored(mock_redis)[week_key][0] == WEEK_CACHE_TTL_DEGRADED
 
     @pytest.mark.asyncio
@@ -522,7 +597,7 @@ class TestWeekForecastAreaCache:
         )
         service = WeatherService(redis=mock_redis, provider=provider)
         first = await service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 12))
-        stored = _stored(mock_redis)["weather:v2:area:week:45.1476:5.6395:2026-10-12"][1]
+        stored = _stored(mock_redis)["weather:v3:area:week:45.1476:5.6395:2026-10-12"][1]
         mock_redis.get = AsyncMock(return_value=stored.encode())
 
         second = await service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 12))
@@ -570,8 +645,9 @@ class TestSummitCacheHardening:
 
 # ── Story 11.4 : cache de la vallée (30 jours) et appel à 2 points ────────────
 
-VALLEY_KEY = "weather:v2:valley:45.1476:5.6395"
+VALLEY_KEY = "weather:v3:valley:45.1476:5.6395"
 VALLEY_POINT = AREA_POINTS[VALLEY_INDEX]
+VALLEY_PROFILE = ValleyCache(VALLEY_INDEX, VALLEY_POINT, tuple(RING_POINTS))
 
 
 def _redis_with(entries: dict[str, bytes]) -> MagicMock:
@@ -598,6 +674,16 @@ def _pair_service(
     provider.get_week_forecast_area = AsyncMock(
         return_value=WeekForecastArea(points=[SUMMIT_POINT, valley], cells=week_cells)
     )
+    low_points = [point for point in RING_POINTS if point != valley]
+    provider.get_low_cloud_cover = AsyncMock(
+        return_value={
+            "2026-10-15": {12: [40.0] * len(low_points)},
+            **{
+                f"2026-10-{day:02d}": {hour: [40.0] * len(low_points) for hour in (6, 12)}
+                for day in range(12, 19)
+            },
+        }
+    )
     return WeatherService(redis=redis, provider=provider), provider
 
 
@@ -613,11 +699,11 @@ class TestValleyCache:
         assert provider.get_forecast_area.await_args.kwargs["valley"] is None
         ttl, value = _stored(mock_redis)[VALLEY_KEY]
         assert ttl == VALLEY_CACHE_TTL == 30 * 24 * 3600
-        assert json.loads(value) == asdict(VALLEY_POINT)
+        assert json.loads(value) == json.loads(json.dumps(asdict(VALLEY_PROFILE)))
 
     @pytest.mark.asyncio
     async def test_hit_n_interroge_que_le_sommet_et_la_vallee(self) -> None:
-        redis = _redis_with({VALLEY_KEY: json.dumps(asdict(VALLEY_POINT)).encode()})
+        redis = _redis_with({VALLEY_KEY: json.dumps(asdict(VALLEY_PROFILE)).encode()})
         service, provider = _pair_service(redis)
 
         zone = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
@@ -628,6 +714,8 @@ class TestValleyCache:
         assert zone.summit == SAMPLE_WEATHER
         assert zone.valley == VALLEY_WEATHER
         assert VALLEY_KEY not in _stored(redis)  # déjà connue : pas de réécriture
+        provider.get_low_cloud_cover.assert_awaited_once()
+        assert len(provider.get_low_cloud_cover.await_args.args[0]) == len(RING_POINTS) - 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -646,13 +734,26 @@ class TestValleyCache:
 
     @pytest.mark.asyncio
     async def test_vallee_egale_au_sommet_est_memorisee_et_relue(self) -> None:
-        redis = _redis_with({VALLEY_KEY: json.dumps(asdict(SUMMIT_POINT)).encode()})
+        summit_profile = ValleyCache(0, SUMMIT_POINT, ())
+        redis = _redis_with({VALLEY_KEY: json.dumps(asdict(summit_profile)).encode()})
         service, provider = _pair_service(redis, valley=SUMMIT_POINT)
 
         zone = await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
 
         assert zone.valley_point == zone.summit_point == SUMMIT_POINT
         assert provider.get_forecast_area.await_args.kwargs["valley"] == SUMMIT_POINT
+        assert not provider.get_low_cloud_cover.called
+
+    @pytest.mark.asyncio
+    async def test_ancienne_entree_de_cache_vallee_v2_est_un_miss(self) -> None:
+        redis = _redis_with(
+            {"weather:v2:valley:45.1476:5.6395": json.dumps(asdict(VALLEY_POINT)).encode()}
+        )
+        service, provider = _area_service(redis)
+
+        await service.get_forecast_area(45.1476, 5.6395, "2026-10-15", 12)
+
+        assert provider.get_forecast_area.await_args.kwargs["valley"] is None
 
     @pytest.mark.asyncio
     async def test_ancienne_entree_de_zone_sans_champs_critiques_est_un_miss(self) -> None:
@@ -681,7 +782,7 @@ class TestValleyCache:
         assert provider.get_week_forecast_area.await_args.kwargs["valley"] is None
         assert _stored(mock_redis)[VALLEY_KEY][0] == VALLEY_CACHE_TTL
 
-        redis = _redis_with({VALLEY_KEY: json.dumps(asdict(VALLEY_POINT)).encode()})
+        redis = _redis_with({VALLEY_KEY: json.dumps(asdict(VALLEY_PROFILE)).encode()})
         pair_service, pair_provider = _pair_service(redis)
 
         week = await pair_service.get_week_forecast_area(45.1476, 5.6395, "2026-10-12", (6, 12))

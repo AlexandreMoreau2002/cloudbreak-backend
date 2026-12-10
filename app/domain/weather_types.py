@@ -28,10 +28,12 @@ WeatherData — champs normalisés :
 Aucune valeur par défaut : une donnée critique absente lève WeatherDataIncompleteError.
 
 Zone (story 11.3) : get_forecast_area renvoie le sommet et un anneau de 8 points à 8 km, en un
-seul appel. Le service choisit la maille la plus basse comme « vallée » (domain/valley_profile).
+seul appel. La zone effective conserve le profil de la maille basse la plus basse ; `valley`
+porte ce profil avec les nuages bas représentatifs de toute la zone.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 
@@ -113,9 +115,22 @@ class WeekForecastArea:
     cells: dict[str, dict[int, list[WeatherData | UnavailableWeather]]]
 
 
+@dataclass(frozen=True)
+class ValleyCache:
+    """Relief mémorisé pour reconstruire une zone multi-mailles sans profil complet."""
+
+    valley_index: int
+    valley: AreaPoint
+    low_cells: tuple[AreaPoint, ...]
+
+
 @dataclass
 class ZoneForecast:
-    """Sommet et vallée (maille la plus basse de la zone) pour une heure : sortie du service."""
+    """Sommet et vallée effective pour une heure : sortie du service.
+
+    `valley` est le profil de la maille basse la plus basse, avec les nuages bas égaux à la valeur
+    représentative de la zone.
+    """
 
     summit_point: AreaPoint
     valley_point: AreaPoint
@@ -184,3 +199,13 @@ class WeatherProvider(ABC):
 
         Même règle `valley` que get_forecast_area.
         """
+
+    @abstractmethod
+    async def get_low_cloud_cover(
+        self,
+        points: Sequence[AreaPoint],
+        start_date: str,
+        end_date: str,
+        hours: tuple[int, ...],
+    ) -> dict[str, dict[int, list[float | UnavailableWeather]]]:
+        """Retourne uniquement `cloud_cover_low` pour plusieurs mailles et créneaux."""

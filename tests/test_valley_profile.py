@@ -13,15 +13,43 @@ import math
 import pytest
 
 from app.domain.valley_profile import (
+    LOW_CELL_MIN_DROP_M,
     RING_POINT_COUNT,
     RING_RADIUS_KM,
     UNDERGROUND_MARGIN_M,
+    ValleyChoice,
+    choose_valley,
     dew_point_magnus,
+    effective_valley,
     is_underground,
+    low_cell_indices,
     ring_points,
     select_valley,
 )
-from app.domain.weather_types import AreaPoint
+from app.domain.weather_types import AreaPoint, UnavailableWeather, WeatherData
+
+
+def _weather(cloud_cover_low: float) -> WeatherData:
+    return WeatherData(
+        cloud_base=1000,
+        humidity=90.0,
+        wind_speed=5.0,
+        temperature_2m=0.0,
+        temperature_850hpa=4.0,
+        temperature_925hpa=2.0,
+        pressure=950.0,
+        pressure_msl=1030.0,
+        dew_point_2m=-1.0,
+        cloud_cover_low=cloud_cover_low,
+        month=12,
+    )
+
+
+def _points(*elevations: float) -> list[AreaPoint]:
+    return [
+        AreaPoint(lat=45.0 + index / 100, lng=6.0, elevation_m=elevation)
+        for index, elevation in enumerate(elevations)
+    ]
 
 
 def _distance_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -167,3 +195,94 @@ class TestSelectValley:
     def test_liste_vide_invalide(self) -> None:
         with pytest.raises(ValueError):
             select_valley([])
+
+
+class TestChoixValleeMultiMailles:
+    def test_couverture_prend_le_max_de_la_plus_basse_et_de_la_deuxieme(self) -> None:
+        points = _points(2500.0, 1800.0, 1700.0, 1600.0)
+        weather = [_weather(0.0), _weather(80.0), _weather(100.0), _weather(20.0)]
+
+        choice = choose_valley(points, weather)
+
+        assert choice == ValleyChoice(3, (1, 2, 3), 2, 2, 80.0)
+
+    def test_plus_basse_couverte_reste_le_profil(self) -> None:
+        points = _points(2500.0, 1800.0, 1700.0, 1600.0)
+        weather = [_weather(0.0), _weather(20.0), _weather(100.0), _weather(80.0)]
+
+        choice = choose_valley(points, weather)
+
+        assert choice == ValleyChoice(3, (1, 2, 3), 2, 2, 80.0)
+
+    def test_plus_basse_seche_ne_change_pas_le_profil(self) -> None:
+        points = _points(2500.0, 1800.0, 1700.0, 1600.0)
+        weather = [_weather(0.0), _weather(20.0), _weather(80.0), _weather(100.0)]
+
+        choice = choose_valley(points, weather)
+
+        assert choice == ValleyChoice(3, (1, 2, 3), 2, 2, 100.0)
+
+    def test_seuil_de_denivele_strictement_superieur_a_600(self) -> None:
+        points = _points(2000.0, 1400.0, 1399.0)
+        assert LOW_CELL_MIN_DROP_M == 600
+        assert low_cell_indices(points) == [2]
+
+    def test_aucune_maille_basse_replie_sur_la_plus_basse(self) -> None:
+        points = _points(1200.0, 700.0, 800.0)
+        weather = [_weather(20.0), _weather(80.0), _weather(40.0)]
+        choice = choose_valley(points, weather)
+        assert choice == ValleyChoice(1, (), 1, 1, 80.0)
+
+    def test_une_seule_maille_basse_suffit(self) -> None:
+        points = _points(2000.0, 1399.0, 1500.0)
+        choice = choose_valley(points, [_weather(20.0), _weather(80.0), _weather(10.0)])
+        assert choice == ValleyChoice(1, (1,), 1, 1, 80.0)
+
+    def test_lac_ignore_et_retient_la_deuxieme_plus_forte(self) -> None:
+        points = _points(2000.0, 1300.0, 1200.0, 1100.0)
+        weather = [_weather(20.0), _weather(0.0), _weather(80.0), _weather(100.0)]
+        choice = choose_valley(points, weather)
+        assert choice == ValleyChoice(3, (1, 2, 3), 2, 2, 100.0)
+
+    def test_une_seule_maille_couverte_reste_sous_le_seuil(self) -> None:
+        points = _points(2500.0, 1800.0, 1700.0, 1600.0, 1500.0)
+        weather = [
+            _weather(20.0),
+            _weather(80.0),
+            _weather(20.0),
+            _weather(20.0),
+            _weather(20.0),
+        ]
+        choice = choose_valley(points, weather)
+        assert isinstance(choice, ValleyChoice)
+        assert choice.cloud_cover_low == 20.0
+        assert choice.covered == 1
+
+    def test_egalite_retient_la_maille_la_plus_basse(self) -> None:
+        points = _points(2000.0, 1300.0, 1200.0)
+        choice = choose_valley(points, [_weather(20.0), _weather(80.0), _weather(80.0)])
+        assert choice.index == 2
+
+    def test_mailles_basses_indisponibles_sont_ecartees(self) -> None:
+        points = _points(2000.0, 1300.0, 1200.0)
+        weather = [_weather(20.0), UnavailableWeather("cloud_cover_low"), _weather(80.0)]
+        choice = choose_valley(points, weather)
+        assert choice == ValleyChoice(2, (1, 2), 1, 1, 80.0)
+
+    def test_toutes_les_mailles_basses_indisponibles(self) -> None:
+        points = _points(2000.0, 1300.0, 1200.0)
+        unavailable = UnavailableWeather("cloud_cover_low")
+        assert choose_valley(points, [_weather(20.0), unavailable, unavailable]) == unavailable
+
+    def test_repli_indisponible(self) -> None:
+        points = _points(1200.0, 700.0, 800.0)
+        unavailable = UnavailableWeather("cloud_cover_low")
+        assert choose_valley(points, [_weather(20.0), unavailable, _weather(40.0)]) == unavailable
+
+    def test_effective_valley_ne_remplace_que_les_nuages_bas(self) -> None:
+        source = _weather(80.0)
+        weather = [_weather(20.0), source]
+        choice = ValleyChoice(1, (1,), 1, 1, 100.0)
+        result = effective_valley(choice, weather)
+        assert result == source.__class__(**{**source.__dict__, "cloud_cover_low": 100.0})
+        assert result is not source

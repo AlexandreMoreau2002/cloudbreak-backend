@@ -6,25 +6,31 @@ Chaque requête unique (lat, lng, date, hour) est mise en cache après le premie
 Les requêtes suivantes pour le même sommet/date/heure retournent le cache sans appel API.
 
 Clé Redis : weather:v2:{lat}:{lng}:{date}:{hour}  (semaine : weather:week:v2:{lat}:{lng}:{date})
-Le préfixe v2 (story 11.1) isole les anciennes entrées (sentinelle cloud_base=5000).
+Les zones et le relief multi-mailles utilisent le préfixe v3 pour isoler les anciennes entrées.
 Zone (story 11.3, sommet + anneau, vallée = maille la plus basse) :
-  weather:v2:area:{lat}:{lng}:{date}:{hour}  (semaine : weather:v2:area:week:{lat}:{lng}:{date})
+  weather:v3:area:{lat}:{lng}:{date}:{hour}  (semaine : weather:v3:area:week:{lat}:{lng}:{date})
   Seule la zone réduite (sommet + vallée) est mise en cache, pas les 9 mailles.
-Vallée par sommet (story 11.4) : weather:v2:valley:{lat}:{lng}, TTL 30 jours. Le relief ne
-  change pas : une fois la vallée choisie, les appels suivants n'interrogent que 2 points
-  (sommet + vallée, poids Open-Meteo ~6) au lieu de 9 (~28).
+Vallée par sommet (story 11.4) : weather:v3:valley:{lat}:{lng}, TTL 30 jours. Le relief ne
+  change pas : une fois la vallée choisie, les appels suivants interrogent 2 profils complets
+  (sommet + vallée) et les autres mailles basses avec la seule variable cloud_cover_low.
 TTL       : 1 800 secondes (30 minutes) ; semaine avec une cellule indisponible : 120 s
 Une entrée de cache illisible ou d'une ancienne forme (champ absent ou nul) est un miss.
 """
 
 import json
 import logging
+from dataclasses import asdict, replace
+from datetime import date as date_type, timedelta
 from typing import Any
-from dataclasses import asdict
 
 from redis.asyncio import Redis
 
-from app.domain.valley_profile import select_valley
+from app.domain.valley_profile import (
+    choose_valley,
+    effective_valley,
+    low_cell_indices,
+    select_valley,
+)
 from app.domain.weather_types import (
     AreaPoint,
     ForecastArea,
@@ -33,6 +39,7 @@ from app.domain.weather_types import (
     WeatherData,
     WeatherDataIncompleteError,
     WeatherProvider,
+    ValleyCache,
     ZoneForecast,
 )
 
@@ -96,22 +103,88 @@ def _zone_cell_from_dict(data: dict[str, Any]) -> ZoneForecast | UnavailableWeat
     return _zone_from_dict(data)
 
 
-def _zone_from_cells(
-    summit_point: AreaPoint,
-    valley_point: AreaPoint,
-    summit: WeatherData | UnavailableWeather,
-    valley: WeatherData | UnavailableWeather,
+def _zone_from_area(
+    points: list[AreaPoint], weather: list[WeatherData | UnavailableWeather]
 ) -> ZoneForecast | UnavailableWeather:
-    """Réduit une cellule de zone à sommet + vallée ; indisponible si l'un des deux l'est.
+    """Réduit une zone complète à un sommet et une vallée multi-mailles effective.
 
-    Les autres mailles de l'anneau n'entrent pas dans le score : leur absence est ignorée.
+    La vallée conserve le profil de la maille la plus basse, mais sa couverture basse est la
+    valeur représentative de la zone. Cette valeur est donc celle lue par le score et sa
+    présentation.
     """
+    summit = weather[0]
     if isinstance(summit, UnavailableWeather):
         return summit
-    if isinstance(valley, UnavailableWeather):
-        return valley
+
+    choice = choose_valley(points, weather)
+    if isinstance(choice, UnavailableWeather):
+        return choice
+
+    valley = effective_valley(choice, weather)
+    logger.debug(
+        "valley_cells_selected",
+        extra={
+            "index": choice.index,
+            "elevation_m": points[choice.index].elevation_m,
+            "low_indices": choice.low_indices,
+            "required": choice.required,
+            "covered": choice.covered,
+            "cloud_cover_low": choice.cloud_cover_low,
+        },
+    )
     return ZoneForecast(
-        summit_point=summit_point, valley_point=valley_point, summit=summit, valley=valley
+        summit_point=points[0],
+        valley_point=points[choice.index],
+        summit=summit,
+        valley=valley,
+    )
+
+
+def _point_key(point: AreaPoint) -> tuple[float, float]:
+    return point.lat, point.lng
+
+
+def _zone_from_cached_area(
+    area_points: list[AreaPoint],
+    area_weather: list[WeatherData | UnavailableWeather],
+    cache: ValleyCache,
+    low_coverages: list[float | UnavailableWeather],
+) -> ZoneForecast | UnavailableWeather:
+    """Reconstruit les mailles basses avec leurs seules couvertures nuageuses."""
+    summit = area_weather[0]
+    if isinstance(summit, UnavailableWeather):
+        return summit
+    if len(area_weather) < 2:
+        return UnavailableWeather("cloud_cover_low")
+
+    full_valley = area_weather[1]
+    if isinstance(full_valley, UnavailableWeather):
+        return full_valley
+
+    coverage_index = 0
+    points = [area_points[0]]
+    weather: list[WeatherData | UnavailableWeather] = [summit]
+    for point in cache.low_cells:
+        points.append(point)
+        if _point_key(point) == _point_key(cache.valley):
+            weather.append(full_valley)
+            continue
+        coverage = low_coverages[coverage_index]
+        coverage_index += 1
+        if isinstance(coverage, UnavailableWeather):
+            points.pop()
+            continue
+        weather.append(replace(full_valley, cloud_cover_low=coverage))
+    return _zone_from_area(points, weather)
+
+
+def _valley_cache_from_area(points: list[AreaPoint]) -> ValleyCache:
+    index = _valley_index(points)
+    low_indices = low_cell_indices(points)
+    return ValleyCache(
+        valley_index=index,
+        valley=points[index],
+        low_cells=tuple(points[low_index] for low_index in low_indices),
     )
 
 
@@ -210,51 +283,120 @@ class WeatherService:
         await self._redis.setex(cache_key, ttl, json.dumps(serialized_week))
         return weather_week
 
-    async def _valley_index_for(
-        self,
-        lat: float,
-        lng: float,
-        points: list[AreaPoint],
-        known_valley: AreaPoint | None,
-    ) -> int:
-        """Indice de la vallée dans `points` ; la choisit et la mémorise si elle était inconnue.
-
-        Avec une vallée connue, le fournisseur renvoie [sommet, vallée] : la vallée est à 1.
-        """
-        if known_valley is not None:
-            return 1
-        index = _valley_index(points)
-        await self._store_valley(lat, lng, points[index])
-        return index
-
-    async def _cached_valley(self, lat: float, lng: float) -> AreaPoint | None:
-        """Vallée mémorisée du sommet, ou None (absente ou illisible : miss)."""
-        key = f"weather:v2:valley:{lat}:{lng}"
+    async def _cached_valley(self, lat: float, lng: float) -> ValleyCache | None:
+        """Profil de relief mémorisé, ou None (absent ou illisible : miss)."""
+        key = f"weather:v3:valley:{lat}:{lng}"
         cached = await self._redis.get(key)
         if not cached:
             return None
         try:
-            return AreaPoint(**json.loads(cached))
-        except (TypeError, ValueError):
+            data = json.loads(cached)
+            return ValleyCache(
+                valley_index=data["valley_index"],
+                valley=AreaPoint(**data["valley"]),
+                low_cells=tuple(AreaPoint(**point) for point in data["low_cells"]),
+            )
+        except (KeyError, TypeError, ValueError):
             logger.warning("weather_valley_cache_unreadable", extra={"key": key})
             return None
 
-    async def _store_valley(self, lat: float, lng: float, valley: AreaPoint) -> None:
+    async def _store_valley(self, lat: float, lng: float, cache: ValleyCache) -> None:
         await self._redis.setex(
-            f"weather:v2:valley:{lat}:{lng}", VALLEY_CACHE_TTL, json.dumps(asdict(valley))
+            f"weather:v3:valley:{lat}:{lng}", VALLEY_CACHE_TTL, json.dumps(asdict(cache))
         )
+
+    async def _low_cloud_cover(
+        self,
+        points: list[AreaPoint],
+        lat: float,
+        lng: float,
+        date: str,
+        hour: int,
+    ) -> list[float | UnavailableWeather]:
+        key = f"weather:v3:low:{lat}:{lng}:{date}:{hour}"
+        cached = await self._redis.get(key)
+        if cached:
+            try:
+                return [
+                    UnavailableWeather(item["missing_field"])
+                    if isinstance(item, dict)
+                    else float(item)
+                    for item in json.loads(cached)
+                ]
+            except (KeyError, TypeError, ValueError):
+                logger.warning("weather_low_cloud_cache_unreadable", extra={"key": key})
+        raw = await self._provider.get_low_cloud_cover(points, date, date, (hour,))
+        values = raw.get(date, {}).get(hour, [UnavailableWeather("cloud_cover_low")] * len(points))
+        await self._redis.setex(
+            key,
+            CACHE_TTL,
+            json.dumps(
+                [
+                    asdict(value) if isinstance(value, UnavailableWeather) else value
+                    for value in values
+                ]
+            ),
+        )
+        return values
+
+    async def _low_cloud_cover_week(
+        self,
+        points: list[AreaPoint],
+        lat: float,
+        lng: float,
+        start_date: str,
+        hours: tuple[int, ...],
+    ) -> dict[str, dict[int, list[float | UnavailableWeather]]]:
+        key = f"weather:v3:low:week:{lat}:{lng}:{start_date}"
+        cached = await self._redis.get(key)
+        if cached:
+            try:
+                raw = json.loads(cached)
+                return {
+                    date: {
+                        int(hour): [
+                            UnavailableWeather(item["missing_field"])
+                            if isinstance(item, dict)
+                            else float(item)
+                            for item in values
+                        ]
+                        for hour, values in by_hour.items()
+                    }
+                    for date, by_hour in raw.items()
+                }
+            except (KeyError, TypeError, ValueError):
+                logger.warning("weather_low_cloud_week_cache_unreadable", extra={"key": key})
+        values = await self._provider.get_low_cloud_cover(
+            points,
+            start_date,
+            (date_type.fromisoformat(start_date) + timedelta(days=6)).isoformat(),
+            hours,
+        )
+        serialized = {
+            date: {
+                str(hour): [
+                    asdict(value) if isinstance(value, UnavailableWeather) else value
+                    for value in cells
+                ]
+                for hour, cells in by_hour.items()
+            }
+            for date, by_hour in values.items()
+        }
+        await self._redis.setex(key, CACHE_TTL, json.dumps(serialized))
+        return values
 
     async def get_forecast_area(
         self, lat: float, lng: float, date: str, hour: int = 6
     ) -> ZoneForecast:
         """Sommet + vallée pour une heure (story 11.3), via un seul appel fournisseur.
 
-        La vallée est la maille la plus basse de la zone, mémorisée 30 jours : tant qu'elle est
-        connue, l'appel fournisseur ne porte que sur 2 points (story 11.4). Si le sommet ou la
-        vallée est incomplet : WeatherDataIncompleteError (jamais de valeur par défaut). Une
-        maille de l'anneau incomplète hors vallée est ignorée.
+        La vallée est la maille la plus basse de la zone, mémorisée 30 jours. Tant qu'elle est
+        connue, l'appel principal porte sur 2 profils complets et un appel léger récupère les
+        couvertures basses des autres mailles. Si le sommet ou la vallée est incomplet :
+        WeatherDataIncompleteError (jamais de valeur par défaut). Une maille basse indisponible
+        dans l'appel léger est ignorée.
         """
-        cache_key = f"weather:v2:area:{lat}:{lng}:{date}:{hour}"
+        cache_key = f"weather:v3:area:{lat}:{lng}:{date}:{hour}"
         cached = await self._redis.get(cache_key)
         if cached:
             try:
@@ -266,14 +408,28 @@ class WeatherService:
                 return zone_hit
 
         logger.info("weather_area_cache_miss", extra={"key": cache_key})
-        known_valley = await self._cached_valley(lat, lng)
+        valley_cache = await self._cached_valley(lat, lng)
         area: ForecastArea = await self._provider.get_forecast_area(
-            lat=lat, lng=lng, date=date, hour=hour, valley=known_valley
+            lat=lat,
+            lng=lng,
+            date=date,
+            hour=hour,
+            valley=None if valley_cache is None else valley_cache.valley,
         )
-        index = await self._valley_index_for(lat, lng, area.points, known_valley)
-        cell = _zone_from_cells(
-            area.points[0], area.points[index], area.weather[0], area.weather[index]
-        )
+        if valley_cache is None:
+            valley_cache = _valley_cache_from_area(area.points)
+            cell = _zone_from_area(area.points, area.weather)
+            await self._store_valley(lat, lng, valley_cache)
+        else:
+            low_points = [
+                point
+                for point in valley_cache.low_cells
+                if _point_key(point) != _point_key(valley_cache.valley)
+            ]
+            low_coverages = (
+                await self._low_cloud_cover(low_points, lat, lng, date, hour) if low_points else []
+            )
+            cell = _zone_from_cached_area(area.points, area.weather, valley_cache, low_coverages)
         if isinstance(cell, UnavailableWeather):
             raise WeatherDataIncompleteError(cell.missing_field)
 
@@ -289,9 +445,10 @@ class WeatherService:
     ) -> dict[str, dict[int, ZoneForecast | UnavailableWeather]]:
         """Semaine utile en zone (sommet + vallée), une vallée unique pour toutes les cellules.
 
-        Même cache de vallée que get_forecast_area (2 points au lieu de 9 quand elle est connue).
+        Même cache de vallée que get_forecast_area : 2 profils complets et un appel léger pour
+        les autres mailles basses quand la vallée est connue.
         """
-        cache_key = f"weather:v2:area:week:{lat}:{lng}:{start_date}"
+        cache_key = f"weather:v3:area:week:{lat}:{lng}:{start_date}"
         cached = await self._redis.get(cache_key)
         if cached:
             try:
@@ -307,18 +464,44 @@ class WeatherService:
                 return week_hit
 
         logger.info("weather_area_week_cache_miss", extra={"key": cache_key})
-        known_valley = await self._cached_valley(lat, lng)
+        valley_cache = await self._cached_valley(lat, lng)
         area = await self._provider.get_week_forecast_area(
-            lat=lat, lng=lng, start_date=start_date, hours=hours, valley=known_valley
+            lat=lat,
+            lng=lng,
+            start_date=start_date,
+            hours=hours,
+            valley=None if valley_cache is None else valley_cache.valley,
         )
-        index = await self._valley_index_for(lat, lng, area.points, known_valley)
-        week: dict[str, dict[int, ZoneForecast | UnavailableWeather]] = {
-            date: {
-                hour: _zone_from_cells(area.points[0], area.points[index], cells[0], cells[index])
-                for hour, cells in by_hour.items()
+        if valley_cache is None:
+            valley_cache = _valley_cache_from_area(area.points)
+            week = {
+                date: {hour: _zone_from_area(area.points, cells) for hour, cells in by_hour.items()}
+                for date, by_hour in area.cells.items()
             }
-            for date, by_hour in area.cells.items()
-        }
+            await self._store_valley(lat, lng, valley_cache)
+        else:
+            low_points = [
+                point
+                for point in valley_cache.low_cells
+                if _point_key(point) != _point_key(valley_cache.valley)
+            ]
+            low_coverages = (
+                await self._low_cloud_cover_week(low_points, lat, lng, start_date, hours)
+                if low_points
+                else {}
+            )
+            week = {
+                date: {
+                    hour: _zone_from_cached_area(
+                        area.points,
+                        cells,
+                        valley_cache,
+                        low_coverages.get(date, {}).get(hour, []),
+                    )
+                    for hour, cells in by_hour.items()
+                }
+                for date, by_hour in area.cells.items()
+            }
         degraded = any(
             isinstance(cell, UnavailableWeather)
             for by_hour in week.values()

@@ -1,0 +1,11 @@
+# Story 12.1 : aucun nouvel endpoint.
+# Ces appels vérifient le chemin score existant, qui reçoit désormais la vallée effective.
+# Environnement REST Client : baseUrl = http://localhost:8000, jwt = token Supabase.
+
+### Score horaire — vallée multi-mailles
+GET {{baseUrl}}/api/v1/score?peak_id=0728f7c7-a0c9-5fb0-b87d-d9edc8696840&date=2026-12-06&hour=12
+Authorization: Bearer {{jwt}}
+
+### Score hebdomadaire — même règle par cellule
+GET {{baseUrl}}/api/v1/score/week?peak_id=0728f7c7-a0c9-5fb0-b87d-d9edc8696840&start_date=2026-12-06
+Authorization: Bearer {{jwt}}

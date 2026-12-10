@@ -25,7 +25,8 @@ from app.domain.score import (
 )
 from tests.weather_helpers import make_weather, v0_score
 from app.domain.score import ScoreConditions, ScoreResult, calculate_score
-from app.domain.weather_types import PressureLevelData, WeatherData
+from app.domain.valley_profile import ValleyChoice, choose_valley, effective_valley
+from app.domain.weather_types import AreaPoint, PressureLevelData, WeatherData
 from typing import cast
 
 
@@ -1159,3 +1160,73 @@ class TestCalculateScoreV1:
         result = calculate_score(self.summit(), self.fog(wind_speed=25.0), self.PEAK)
         assert result["ground_fog"] is False
         assert (result["score"], result["verdict"]) == (0, "none")
+
+
+class TestChoixValleeDansLeScore:
+    PEAK = 1900
+
+    @staticmethod
+    def points(*elevations: float) -> list[AreaPoint]:
+        return [
+            AreaPoint(lat=45.0 + index / 100, lng=6.0, elevation_m=elevation)
+            for index, elevation in enumerate(elevations)
+        ]
+
+    def test_cas_du_lac_n_est_plus_bloque_par_g1(self) -> None:
+        points = self.points(2000.0, 1300.0, 1200.0, 1100.0)
+        summit = weather(cloud_cover_low=0.0)
+        profile = [
+            PressureLevelData(925, 800, 5.0, 95.0, 0.5),
+            PressureLevelData(850, 1500, 9.0, 60.0, 8.0),
+        ]
+        cells = [
+            make_weather(cloud_cover_low=cover, pressure_levels=profile)
+            for cover in (0.0, 0.0, 80.0, 100.0)
+        ]
+        choice = choose_valley(points, cells)
+        assert isinstance(choice, ValleyChoice)
+        result = calculate_score(summit, effective_valley(choice, cells), self.PEAK)
+        assert result["verdict"] != "none"
+
+    def test_une_seule_maille_basse_couverte_reste_none_clear_sky(self) -> None:
+        points = self.points(2000.0, 1300.0, 1200.0)
+        cells = [
+            weather(cloud_cover_low=0.0),
+            weather(cloud_cover_low=80.0),
+            weather(cloud_cover_low=20.0),
+        ]
+        choice = choose_valley(points, cells)
+        assert isinstance(choice, ValleyChoice)
+        result = calculate_score(
+            weather(cloud_cover_low=0.0), effective_valley(choice, cells), self.PEAK
+        )
+        assert result["verdict"] == "none"
+
+    def test_deuxieme_maille_entre_45_et_55_plafonne_sans_high(self) -> None:
+        points = self.points(2000.0, 1300.0, 1200.0)
+        cells = [
+            weather(cloud_cover_low=0.0),
+            weather(cloud_cover_low=80.0),
+            weather(cloud_cover_low=50.0),
+        ]
+        choice = choose_valley(points, cells)
+        assert isinstance(choice, ValleyChoice)
+        valley = effective_valley(choice, cells)
+        result = calculate_score(weather(cloud_cover_low=0.0), valley, self.PEAK)
+        assert valley.cloud_cover_low == 50.0
+        assert result["score"] <= 55
+        assert result["verdict"] != "high"
+
+    def test_anneau_sans_maille_basse_reproduit_la_v1(self) -> None:
+        points = self.points(2000.0, 1400.0, 1500.0)
+        cells = [
+            weather(cloud_cover_low=0.0),
+            weather(cloud_cover_low=80.0),
+            weather(cloud_cover_low=40.0),
+        ]
+        choice = choose_valley(points, cells)
+        assert isinstance(choice, ValleyChoice)
+        effective = effective_valley(choice, cells)
+        expected = calculate_score(cells[0], cells[1], self.PEAK)
+        actual = calculate_score(cells[0], effective, self.PEAK)
+        assert actual == expected

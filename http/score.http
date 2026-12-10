@@ -124,3 +124,31 @@ GET {{baseUrl}}/api/v1/score/week?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&s
 # ❌ Semaine, start_date invalide → 422
 GET {{baseUrl}}/api/v1/score/week?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&start_date=nope
 Authorization: Bearer {{jwt}}
+
+###
+# ✅ 12.6 — Horizon : aujourd'hui (jour calendaire Paris) → "horizon_days": 0,
+# "forecast_reliability": "full". Fiable jusqu'à J+2 inclus.
+GET {{baseUrl}}/api/v1/score?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&date={{$localDatetime "YYYY-MM-DD"}}&hour=9
+Authorization: Bearer {{jwt}}
+
+###
+# ✅ 12.6 — J+2 : dernier jour fiable → "horizon_days": 2, "forecast_reliability": "full"
+GET {{baseUrl}}/api/v1/score?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&date={{$localDatetime "YYYY-MM-DD" 2 d}}&hour=9
+Authorization: Bearer {{jwt}}
+
+###
+# ✅ 12.6 — J+3 : tendance → "horizon_days": 3, "forecast_reliability": "trend".
+# Le verdict reste celui de la formule (règle D1 : pas de verdict « incertain »).
+GET {{baseUrl}}/api/v1/score?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&date={{$localDatetime "YYYY-MM-DD" 3 d}}&hour=9
+Authorization: Bearer {{jwt}}
+
+###
+# ✅ 12.6 — Semaine : chaque cellule calculée porte horizon_days et forecast_reliability ;
+# les jours J+3 à J+6 sont en "trend". Les cellules indisponibles restent inchangées.
+GET {{baseUrl}}/api/v1/score/week?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&start_date={{$localDatetime "YYYY-MM-DD"}}
+Authorization: Bearer {{jwt}}
+
+###
+# ❌ 12.6 — Date au bon format mais impossible → 422 VALIDATION_ERROR, check du jour rendu
+GET {{baseUrl}}/api/v1/score?peak_id=42cd96c1-c2c0-5cd0-8534-3931e696790b&date=2026-02-30
+Authorization: Bearer {{jwt}}

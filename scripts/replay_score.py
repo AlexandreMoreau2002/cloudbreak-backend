@@ -25,6 +25,10 @@ vallée et sommet dégagé » (voir scripts/replay/reference.py). Aucun appel r�
     # 5. calibrage de la vérité automatique contre les étiquettes webcam
     python scripts/replay_score.py truth-check
 
+    # 6. J0 observé (story 12.5) : observation lue 2 h et 3 h avant le créneau, seule ou avec
+    #    V1, et persistance de la veille ; J0 seulement (voir scripts/replay/observed.py)
+    python scripts/replay_score.py truth-obs [--datasets reglage validation] [--lags 2 3]
+
 Relevés : `tests/fixtures/open_meteo_*.json` (Moucherotte) et `tests/fixtures/replay/capture_*.json`
 (produits par scripts/capture_open_meteo.py, un appel réseau par relevé).
 """
@@ -46,6 +50,7 @@ from replay.consensus import combine, sunshine_by_hour, surface_rows_all
 from replay.truth_sources import load_webcam_labels
 from replay.truth_metrics import join, truth_report
 from replay.models import comparison_table, compare_pair, pair_fixtures
+from replay.observed import DEFAULT_LAGS, observe_basin, observed_report
 from replay.metrics import DEFAULT_ALERT_MIN, VERDICT_RANK, resolve_cases
 from replay.basins import DEFAULT_BASINS, TRUTH_DIR, load_basin_observations, load_basins
 from replay.datasets import (
@@ -119,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--model", default=DEFAULT_MODEL, help="modèle des relevés, ou all")
         if name == "cases":
             command.add_argument("--cases", type=Path, default=DEFAULT_CASES)
-    for name in ("truth", "truth-check"):
+    for name in ("truth", "truth-check", "truth-obs"):
         command = sub.add_parser(name)
         command.add_argument("--basins", type=Path, default=DEFAULT_BASINS)
         command.add_argument("--truth-dir", type=Path, default=TRUTH_DIR)
@@ -140,6 +145,8 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--consensus", choices=list(RULES), default=None)
         command.add_argument("--second-model", default="meteoswiss_icon_ch2")
         command.add_argument("--alert-min", choices=list(VERDICT_RANK), default=DEFAULT_ALERT_MIN)
+        if name == "truth-obs":
+            command.add_argument("--lags", nargs="+", type=int, default=list(DEFAULT_LAGS))
     return parser
 
 
@@ -175,6 +182,8 @@ async def run(args: argparse.Namespace) -> str:
         return await run_truth(args)
     if args.command == "truth-check":
         return run_truth_check(args)
+    if args.command == "truth-obs":
+        return await run_truth_obs(args)
     if args.command == "models":
         return await run_models(args)
     fixtures = load_fixtures(args.fixtures, args.model)
@@ -316,6 +325,48 @@ async def run_truth(args: argparse.Namespace) -> str:
         f"consensus {args.consensus} : {args.model} + {args.second_model} ; "
         f"heures en repli sur le principal : {consensus_info['fallback_hours']}\n\n{text}"
     )
+
+
+async def run_truth_obs(args: argparse.Namespace) -> str:
+    """J0 observé (story 12.5) : V1, observation antérieure et veille, contre la vérité."""
+    if TEST in args.datasets:
+        raise SystemExit("truth-obs ne lit jamais le jeu de test (réservé à la recette 12.7)")
+    days = days_of(args.datasets, _today(), args.start, args.end)
+    if not days:
+        raise SystemExit("aucun jour à évaluer (voir --datasets, --start et --end)")
+    thresholds, basins = load_basins(args.basins)
+    webcam = load_webcam_labels(args.webcam)
+    peaks = load_peaks()
+    slots, observed = [], {}
+    coords: dict[str, tuple[float, float]] = {}
+    for basin in basins:
+        peak = _summit(peaks, basin.peak)
+        altitude = int(peak["altitude"])
+        coords[basin.id] = (float(peak["lat"]), float(peak["lng"]))
+        reports, hours = load_basin_observations(basin, args.truth_dir)
+        slots += build_slots(
+            basin.id, altitude, days, args.hours, reports, hours, thresholds, webcam
+        )
+        try:
+            observed |= observe_basin(
+                basin.id, altitude, days, args.hours, reports, hours, thresholds, args.lags
+            )
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+    wanted = set(days)
+    fixtures = [
+        replace(fixture, dates=[day for day in fixture.dates if day in wanted])
+        for fixture in load_fixtures(args.fixtures, args.model)
+    ]
+    rows = await replay_all([fixture for fixture in fixtures if fixture.dates], args.hours)
+    try:
+        judged = join(slots, rows, coords)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    text, structured = observed_report(judged, observed, args.lags, args.alert_min)
+    if args.format == "json":
+        return json.dumps(structured, indent=1, ensure_ascii=False)
+    return text
 
 
 def _describe(result: Calibration) -> str:

@@ -14,6 +14,7 @@ import replay_score  # noqa: E402
 from replay import cases as cases_mod  # noqa: E402
 from replay import metrics, models, report  # noqa: E402
 from replay.engine import (  # noqa: E402
+    FixtureClient,
     dedupe_rows,
     expand_fixture_paths,
     find_peak,
@@ -27,6 +28,9 @@ from replay.engine import (  # noqa: E402
     without_pressure_levels,
 )
 from replay.reference import reference_alert  # noqa: E402
+from app.domain.valley_profile import select_valley  # noqa: E402
+from app.domain.weather_types import WeatherData  # noqa: E402
+from app.services.weather_providers.open_meteo import OpenMeteoProvider  # noqa: E402
 from replay.v0 import (  # noqa: E402
     V0Level,
     V0Weather,
@@ -220,6 +224,20 @@ async def test_rejeu_v0_valeur_nulle_est_indisponible() -> None:
     fixture.document["response"][0]["hourly"]["wind_speed_10m"][12] = None
     row = await replay_hour(fixture, "2026-12-06", 12, "best_match")
     assert row.v0_verdict is None and row.unavailable_field == "wind_speed_10m"
+
+
+@pytest.mark.asyncio
+async def test_repere_reste_sur_la_maille_la_plus_basse() -> None:
+    fixture = load_fixture(SINGLE_DAY)
+    row = await replay_hour(fixture, "2026-12-06", 12, "best_match")
+    provider = OpenMeteoProvider(client=FixtureClient(fixture.document))
+    area = await provider.get_forecast_area(fixture.lat, fixture.lng, "2026-12-06", 12)
+    index = select_valley(area.points)
+    summit = area.weather[0]
+    valley = area.weather[index]
+    assert isinstance(summit, WeatherData)
+    assert isinstance(valley, WeatherData)
+    assert row.ref_alert == reference_alert(valley.cloud_cover_low, summit.cloud_cover_low)
 
 
 @pytest.mark.asyncio

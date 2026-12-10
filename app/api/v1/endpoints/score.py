@@ -41,6 +41,7 @@ from app.core.errors import ApiError, ErrorCode
 from app.services.weather import WeatherService
 from app.models.prediction import Prediction
 from app.domain.score_components import inversion_absent
+from app.domain.forecast_horizon import forecast_reliability, horizon_days
 from app.domain.weather_types import UnavailableWeather, WeatherData, ZoneForecast
 from app.services.rate_limit import RateLimitExceededException, RateLimitService
 from app.services.weather_providers.open_meteo import OpenMeteoProvider
@@ -82,8 +83,13 @@ def _build_score_response(
     peak: Peak,
     presentation: ScorePresentation,
     prediction_id: str,
+    horizon: int,
 ) -> ScoreResponse:
-    """Construit le contrat score partagé par les endpoints simple et hebdomadaire."""
+    """Construit le contrat score partagé par les endpoints simple et hebdomadaire.
+
+    `horizon` : jours calendaires Paris depuis aujourd'hui ; au-delà de J+2 la réponse est
+    marquée `trend` sans changer le verdict (story 12.6, règle D1).
+    """
     cond = result["conditions"]
     return ScoreResponse(
         score=result["score"],
@@ -98,6 +104,8 @@ def _build_score_response(
         optimal_window_end=presentation["optimal_window_end"],
         sunrise=presentation["sunrise"],
         stability_hours=presentation["stability_hours"],
+        horizon_days=horizon,
+        forecast_reliability=forecast_reliability(horizon),
         conditions=ScoreConditionsSchema(
             cloud_base_score=cond["cloud_base_score"],
             humidity_score=cond["humidity_score"],
@@ -109,9 +117,7 @@ def _build_score_response(
             humidity_pct=float(valley.humidity),
             wind_speed_kmh=float(valley.wind_speed),
             inversion_delta_c=float(result["inversion_delta_c"] or 0.0),
-            inversion_detected=not inversion_absent(
-                result["inversion_delta_c"], result["valley_inversion_c"]
-            ),
+            inversion_detected=not inversion_absent(result["inversion_delta_c"]),
             valley_inversion_c=float(result["valley_inversion_c"]),
             pressure_hpa=float(valley.pressure_msl),
             cloud_cover_low_pct=float(valley.cloud_cover_low),
@@ -184,6 +190,16 @@ async def get_score(
     redis: Redis = Depends(get_redis),
     db: AsyncSession = Depends(get_db),
 ) -> ScoreResponse:
+    try:
+        target_date = date_type.fromisoformat(date)
+    except ValueError:
+        # Motif AAAA-MM-JJ respecté mais date impossible (ex. 2026-02-30) : rien n'est calculé.
+        await refund_quota(current_user, redis)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"detail": "Date invalide", "code": "VALIDATION_ERROR"},
+        ) from None
+
     peak = await get_peak_by_id(peak_id, db)
     if not peak:
         await refund_quota(current_user, redis)
@@ -263,6 +279,7 @@ async def get_score(
         peak=peak,
         presentation=presentation,
         prediction_id=prediction_id,
+        horizon=horizon_days(target_date, datetime.now(UTC)),
     )
 
 
@@ -319,11 +336,13 @@ async def get_score_week(
             detail={"detail": "Données météo indisponibles", "code": ErrorCode.WEATHER_UNAVAILABLE},
         ) from exc
 
+    now = datetime.now(UTC)
     predictions: list[Prediction] = []
     responses: dict[str, dict[int, ScoreResponse | UnavailableScoreCell]] = {}
     unavailable_count = 0
     for forecast_date in week_dates:
         responses[forecast_date] = {}
+        day_horizon = horizon_days(date_type.fromisoformat(forecast_date), now)
         for hour in WEEK_HOURS:
             zone_cell = weather_cells[(forecast_date, hour)]
             if isinstance(zone_cell, UnavailableWeather):
@@ -365,6 +384,7 @@ async def get_score_week(
                 peak=peak,
                 presentation=presentation,
                 prediction_id=prediction_id_string,
+                horizon=day_horizon,
             )
 
     try:

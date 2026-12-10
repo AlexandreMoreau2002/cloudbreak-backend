@@ -146,43 +146,60 @@ def choose_valley(
     La couverture retenue est la `required`-ième plus forte couverture des mailles basses
     disponibles : elle représente le niveau garanti par au moins `required` mailles.
     """
+    covers = [
+        selected.cloud_cover_low if isinstance(selected, WeatherData) else None
+        for selected in weather
+    ]
+    choice = choose_valley_from_covers(points, covers)
+    if choice is not None:
+        return choice
+
+    low_indices = low_cell_indices(points)
+    unavailable_index = low_indices[0] if low_indices else select_valley(points)
+    unavailable = weather[unavailable_index]
+    if isinstance(unavailable, UnavailableWeather):
+        return unavailable
+    return UnavailableWeather("cloud_cover_low")
+
+
+def choose_valley_from_covers(
+    points: Sequence[AreaPoint],
+    covers: Sequence[float | None],
+) -> ValleyChoice | None:
+    """Choisit la vallée et sa couverture représentative depuis des couvertures seules."""
     low_indices = low_cell_indices(points)
     if not low_indices:
         index = select_valley(points)
-        selected = weather[index]
-        if isinstance(selected, UnavailableWeather):
-            return selected
-        covered = int(selected.cloud_cover_low >= CLOUD_COVER_LOW_BLOCKING_THRESHOLD)
-        return ValleyChoice(index, (), 1, covered, selected.cloud_cover_low)
+        cover = covers[index]
+        if cover is None:
+            return None
+        covered = int(cover >= CLOUD_COVER_LOW_BLOCKING_THRESHOLD)
+        return ValleyChoice(index, (), 1, covered, cover)
 
-    available_weather = {
-        index: selected
-        for index in low_indices
-        if isinstance(selected := weather[index], WeatherData)
-    }
-    if not available_weather:
-        unavailable = weather[low_indices[0]]
-        if isinstance(unavailable, UnavailableWeather):
-            return unavailable
-        return UnavailableWeather("cloud_cover_low")
+    available_covers: dict[int, float] = {}
+    for index in low_indices:
+        cover = covers[index]
+        if cover is not None:
+            available_covers[index] = cover
+    if not available_covers:
+        return None
 
-    available = list(available_weather)
+    available = list(available_covers)
     required = min(MIN_COVERED_LOW_CELLS, len(available))
-    coverages = sorted(
-        (selected.cloud_cover_low for selected in available_weather.values()), reverse=True
-    )
+    coverages = sorted(available_covers.values(), reverse=True)
     covered = sum(
-        selected.cloud_cover_low >= CLOUD_COVER_LOW_BLOCKING_THRESHOLD
-        for selected in available_weather.values()
+        cover >= CLOUD_COVER_LOW_BLOCKING_THRESHOLD for cover in available_covers.values()
     )
     lowest_index = min(available, key=lambda candidate: (points[candidate].elevation_m, candidate))
     second_highest_coverage = coverages[required - 1]
-    cloud_cover_low = max(
-        available_weather[lowest_index].cloud_cover_low,
-        second_highest_coverage,
+    cover = available_covers[lowest_index]
+    return ValleyChoice(
+        lowest_index,
+        tuple(low_indices),
+        required,
+        covered,
+        max(cover, second_highest_coverage),
     )
-    index = lowest_index
-    return ValleyChoice(index, tuple(low_indices), required, covered, cloud_cover_low)
 
 
 def effective_valley(

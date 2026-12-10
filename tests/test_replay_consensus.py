@@ -126,6 +126,27 @@ def test_surface_replay_ne_depend_pas_des_niveaux_de_pression() -> None:
     assert rows[0].valley_cloud_cover_low is not None
 
 
+def test_surface_replay_applique_la_regle_multi_mailles_a_la_vallee() -> None:
+    document = {
+        "points": [
+            {"lat": 45.0, "lng": 5.0},
+            {"lat": 45.1, "lng": 5.0},
+            {"lat": 45.0, "lng": 5.1},
+            {"lat": 45.1, "lng": 5.1},
+        ],
+        "response": [
+            {"elevation": 1000, "hourly": _hourly(cloud_cover_low=[10.0])},
+            {"elevation": 100, "hourly": _hourly(cloud_cover_low=[0.0])},
+            {"elevation": 200, "hourly": _hourly(cloud_cover_low=[80.0])},
+            {"elevation": 300, "hourly": _hourly(cloud_cover_low=[100.0])},
+        ],
+    }
+
+    rows = surface_rows_all([_fixture(document)], [12])
+
+    assert rows[0].valley_cloud_cover_low == 80.0
+
+
 def test_combine_se_replie_si_la_seconde_ligne_manque() -> None:
     rows, fallback = combine([_row(verdict="low")], [], {}, "principal")
 

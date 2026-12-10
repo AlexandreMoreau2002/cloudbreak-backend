@@ -112,7 +112,11 @@ def observe_basin(
     thresholds: Thresholds,
     lags: Sequence[int] = DEFAULT_LAGS,
 ) -> dict[SlotKey, Observed]:
-    """Observations antérieures de chaque créneau ; ValueError pour un délai sous 2 h."""
+    """Observations antérieures de chaque créneau ; ValueError pour un délai sous 2 h.
+
+    La veille utilise ici la seule règle automatique ; une priorité webcam changerait les
+    chiffres de référence du banc et n'est donc pas appliquée.
+    """
     if any(lag < MIN_LAG_HOURS for lag in lags):
         raise ValueError(f"délai d'observation sous {MIN_LAG_HOURS} h : la vérité serait recopiée")
     stations = station_index(station_hours)

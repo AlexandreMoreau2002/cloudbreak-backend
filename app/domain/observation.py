@@ -11,6 +11,10 @@ les webcams). Au banc, une observation de 2 h avant le créneau rend la plupart 
 ratées par V1 ; à 3 h, la justesse tombe sous celle de V1 (l'après-midi, le stratus se
 dissipe) : l'observation n'est appliquée que jusqu'à ``MAX_LEAD`` (2 h).
 
+Les constantes ``DRY_RH``, ``CLOUD_RH``, ``SUMMIT_MARGIN_M`` et ``STATION_MARGIN_M`` doivent
+suivre les valeurs de ``scripts/replay/basins.json`` ; après toute recalibration, relancer le
+test de parité entre le domaine et la vérité du banc.
+
 Fonctions pures, non branchées en production : la source d'observation reste à choisir
 (``docs/story-12-5-observation-j0.md``).
 """

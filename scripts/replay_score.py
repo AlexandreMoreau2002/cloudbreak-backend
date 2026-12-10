@@ -45,9 +45,9 @@ from dataclasses import asdict, replace
 
 from replay.cases import LABELS, load_cases
 from replay.truth_sources import load_webcam_labels
-from replay.observed import DEFAULT_LAGS, observe_basin, observed_report
 from replay.truth_metrics import join, truth_report
 from replay.models import comparison_table, compare_pair, pair_fixtures
+from replay.observed import DEFAULT_LAGS, observe_basin, observed_report
 from replay.metrics import DEFAULT_ALERT_MIN, VERDICT_RANK, resolve_cases
 from replay.basins import DEFAULT_BASINS, TRUTH_DIR, load_basin_observations, load_basins
 from replay.datasets import (

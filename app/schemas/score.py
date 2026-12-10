@@ -54,7 +54,7 @@ class ScoreConditionsSchema(BaseModel):
         )
     )
     inversion_detected: bool = Field(
-        description="Inversion exploitable : au-dessus de la couche et en vallée"
+        description="Couvercle au-dessus de la couche basse : T 850 hPa − T haut de couche >= 1 °C"
     )
     valley_inversion_c: float = Field(description="T 850 hPa - T 2 m en vallée, en °C")
     pressure_hpa: float = Field(description="Pression ramenée au niveau de la mer en vallée (hPa)")

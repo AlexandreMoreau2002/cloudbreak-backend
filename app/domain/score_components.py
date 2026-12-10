@@ -40,10 +40,13 @@ WIND_MAX = 30.0  # km/h — au-delà le vent disperse les nuages
 INVERSION_STRONG = 5.0  # °C de delta → inversion marquée → score max
 INVERSION_ABSENT = -3.0  # °C de delta → gradient normal → score nul
 # D7 : indicateur d'inversion de vallée = T(850 hPa) - T(2 m en vallée). Au-delà de
-# VALLEY_INVERSION_BOOST_ABOVE, il peut renforcer la composante ; à VALLEY_INVERSION_CAP_AT
-# ou en dessous (pas d'inversion en vallée), il plafonne le score.
+# VALLEY_INVERSION_BOOST_ABOVE, il peut renforcer la composante.
 VALLEY_INVERSION_BOOST_ABOVE = 3.0  # °C
-VALLEY_INVERSION_CAP_AT = 0.0  # °C
+# D7 — story 12.3 : entre le haut de la couche et 850 hPa (300 à 1000 m), de l'air saturé
+# brassé se refroidit de 2 à 6 °C ; un air au moins 1 °C plus chaud au-dessus signe une vraie
+# inversion qui couvre la couche ; un écart plus faible reste dans le bruit du modèle et une
+# inversion aussi faible est rompue par le brassage de la journée.
+LID_INVERSION_MIN_C = 1.0  # °C
 
 # pressure_score :
 #   Pression élevée = anticyclone = favorable
@@ -164,13 +167,9 @@ def _zero_conditions() -> ScoreConditions:
     )
 
 
-def inversion_absent(inversion_delta_c: float | None, valley_inversion_c: float) -> bool:
-    """Pas d'inversion exploitable : au-dessus de la couche ou en vallée (absente ou <= 0)."""
-    return (
-        inversion_delta_c is None
-        or inversion_delta_c <= 0.0
-        or valley_inversion_c <= VALLEY_INVERSION_CAP_AT
-    )
+def inversion_absent(inversion_delta_c: float | None) -> bool:
+    """Indique si le couvercle au-dessus de la couche est absent ou inférieur à 1 °C."""
+    return inversion_delta_c is None or inversion_delta_c < LID_INVERSION_MIN_C
 
 
 def _apply_score_caps(
@@ -185,7 +184,7 @@ def _apply_score_caps(
 ) -> int:
     """Plafonne les faux positifs évidents avant de dériver le verdict.
 
-    inversion_absent : pas d'inversion au-dessus de la couche, ou pas d'inversion de vallée
+    inversion_absent : pas de couvercle thermique exploitable au-dessus de la couche
     layer_top        : haut de la couche basse (None = inconnu : le plafond de proximité ne
                        s'applique pas, le brouillard au sol est borné par ailleurs)
     cloud_cover_low  : nuages bas en vallée ; wind_speed : vent en vallée

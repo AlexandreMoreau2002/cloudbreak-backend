@@ -6,7 +6,10 @@ Aucune I/O : le provider récupère les données, le service choisit la vallée,
 - ring_points      : anneau de 8 points à 8 km autour du sommet (D3)
 - dew_point_magnus : point de rosée depuis T et HR (formule de Magnus, Sonntag 1990)
 - is_underground   : un niveau de pression situé sous le sol de la maille n'est pas une mesure
-- select_valley    : la maille la plus basse de la zone sert de vallée
+- select_valley    : la maille la plus basse de la zone, repère V1 et repli
+- low_cell_indices : mailles de l'anneau assez basses pour représenter un bassin
+- choose_valley    : choix multi-mailles de la vallée et couverture représentative
+- effective_valley : profil de la maille choisie avec la couverture de zone
 
 Pourquoi Magnus plutôt que la variable `dew_point_{p}hPa` d'Open-Meteo : Open-Meteo pondère un
 appel par (lieux × variables / 10) ; huit variables de moins par appel économisent environ 20 %
@@ -16,12 +19,21 @@ est au plus de 0,13 °C (arrondi de l'humidité à l'entier), loin du seuil T - 
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
 
-from app.domain.weather_types import AreaPoint
+from app.domain.score_components import CLOUD_COVER_LOW_BLOCKING_THRESHOLD
+from app.domain.weather_types import AreaPoint, UnavailableWeather, WeatherData
 
 # Anneau de la zone (D3) : 8 points à 8 km, du nord puis tous les 45 degrés.
 RING_POINT_COUNT = 8
 RING_RADIUS_KM = 8.0
+
+# Une maille à moins de 600 m sous le sommet est sur la pente, pas dans le bassin : pour que le
+# sommet voie une mer, le haut de couche doit être au moins 150 m sous lui (marge D4) et la couche
+# doit avoir une épaisseur résolue par les niveaux de pression (environ 450 m entre 900 et 850 hPa).
+# Ce seuil est celui de l'étude Epic 12 (variantes R1, R2, CF8).
+LOW_CELL_MIN_DROP_M = 600
+MIN_COVERED_LOW_CELLS = 2
 
 # Un niveau de pression est exploitable seulement s'il est au moins 50 m au-dessus du sol de la
 # maille : en dessous, le modèle l'extrapole (humidité et température fictives).
@@ -100,3 +112,91 @@ def select_valley(points: Sequence[AreaPoint]) -> int:
     if not points:
         raise ValueError("la zone ne contient aucun point")
     return min(range(len(points)), key=lambda index: points[index].elevation_m)
+
+
+@dataclass(frozen=True)
+class ValleyChoice:
+    """Décision multi-mailles de la vallée, avec sa couverture représentative."""
+
+    index: int
+    low_indices: tuple[int, ...]
+    required: int
+    covered: int
+    cloud_cover_low: float
+
+
+def low_cell_indices(points: Sequence[AreaPoint]) -> list[int]:
+    """Retourne les mailles de l'anneau situées strictement 600 m sous le sommet."""
+    if not points:
+        raise ValueError("la zone ne contient aucun point")
+    summit_elevation = points[0].elevation_m
+    return [
+        index
+        for index, point in enumerate(points[1:], start=1)
+        if point.elevation_m < summit_elevation - LOW_CELL_MIN_DROP_M
+    ]
+
+
+def choose_valley(
+    points: Sequence[AreaPoint],
+    weather: Sequence[WeatherData | UnavailableWeather],
+) -> ValleyChoice | UnavailableWeather:
+    """Choisit la vallée effective depuis le relief et les mailles météo disponibles.
+
+    La couverture retenue est la `required`-ième plus forte couverture des mailles basses
+    disponibles : elle représente le niveau garanti par au moins `required` mailles.
+    """
+    low_indices = low_cell_indices(points)
+    if not low_indices:
+        index = select_valley(points)
+        selected = weather[index]
+        if isinstance(selected, UnavailableWeather):
+            return selected
+        covered = int(selected.cloud_cover_low >= CLOUD_COVER_LOW_BLOCKING_THRESHOLD)
+        return ValleyChoice(index, (), 1, covered, selected.cloud_cover_low)
+
+    available_weather = {
+        index: selected
+        for index in low_indices
+        if isinstance(selected := weather[index], WeatherData)
+    }
+    if not available_weather:
+        unavailable = weather[low_indices[0]]
+        if isinstance(unavailable, UnavailableWeather):
+            return unavailable
+        return UnavailableWeather("cloud_cover_low")
+
+    available = list(available_weather)
+    required = min(MIN_COVERED_LOW_CELLS, len(available))
+    coverages = sorted(
+        (selected.cloud_cover_low for selected in available_weather.values()), reverse=True
+    )
+    covered = sum(
+        selected.cloud_cover_low >= CLOUD_COVER_LOW_BLOCKING_THRESHOLD
+        for selected in available_weather.values()
+    )
+    lowest_index = min(available, key=lambda candidate: (points[candidate].elevation_m, candidate))
+    second_highest_coverage = coverages[required - 1]
+    cloud_cover_low = max(
+        available_weather[lowest_index].cloud_cover_low,
+        second_highest_coverage,
+    )
+    index = lowest_index
+    return ValleyChoice(index, tuple(low_indices), required, covered, cloud_cover_low)
+
+
+def effective_valley(
+    choice: ValleyChoice,
+    weather: Sequence[WeatherData | UnavailableWeather],
+) -> WeatherData:
+    """Retourne le profil choisi avec les nuages bas représentatifs de toute la zone.
+
+    C'est ce `WeatherData` que `calculate_score` reçoit comme `valley` : G1, les plafonds,
+    `high`, `score_context` et `clear_sky` lisent donc tous la même valeur de zone, tandis que
+    le profil, la température, le vent, l'humidité et la pression restent ceux de la maille
+    effectivement choisie.
+    """
+    selected = weather[choice.index]
+    if not isinstance(selected, WeatherData):
+        raise ValueError("la maille choisie n'a pas de profil complet")
+    return replace(selected, cloud_cover_low=choice.cloud_cover_low)

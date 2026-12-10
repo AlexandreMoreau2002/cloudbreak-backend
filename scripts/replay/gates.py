@@ -8,7 +8,6 @@ seule : les seuils viennent du domaine, aucun n'est redéfini ici (sauf le vent 
 dur dans `_apply_score_caps`).
 """
 
-from app.domain.weather_types import WeatherData
 from app.domain.cloud_layer import SUMMIT_CLOUD_COVER_MAX, detect_low_layer
 from app.domain.score_components import (
     CLOUD_COVER_LOW_BLOCKING_THRESHOLD,
@@ -16,6 +15,7 @@ from app.domain.score_components import (
     HIGH_MIN_MARGIN_BELOW_SUMMIT,
     inversion_absent,
 )
+from app.domain.weather_types import WeatherData
 
 OK = "OK"
 G1 = "G1_vallee_sans_nuages_bas"
@@ -27,9 +27,14 @@ STRONG_WIND_KMH = 20.0  # valeur écrite en dur dans _apply_score_caps
 
 
 def gate_of(summit: WeatherData, valley: WeatherData, peak_altitude: int, verdict: str) -> str:
-    """Première porte bloquante, ou plafonds cumulés (« + »), ou score brut sous le seuil."""
+    """Première porte bloquante, plafonds cumulés (« + »), ou score brut sous le seuil.
+
+    G1 lit la vallée effective : elle est bloquante si sa couverture représentative est sous le
+    seuil, valeur déjà projetée dans `valley.cloud_cover_low` par la règle multi-mailles retenue.
+    """
     if verdict == "high":
         return OK
+    # G1 lit la couverture effective calculée par le domaine de vallée multi-mailles.
     if valley.cloud_cover_low < CLOUD_COVER_LOW_BLOCKING_THRESHOLD:
         return G1
     layer = detect_low_layer(valley)

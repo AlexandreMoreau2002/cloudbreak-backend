@@ -17,19 +17,20 @@ Un relevé de prévision (`issued`, scripts/capture_forecast.py) donne l'horizon
 """
 
 import json
-from typing import Any
-from pathlib import Path
-from datetime import timedelta
-from unittest.mock import patch
-from dataclasses import dataclass
-from contextlib import contextmanager
-from datetime import date as date_type
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date as date_type
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 from app.domain.score import calculate_score
+from app.domain.valley_profile import select_valley
+from app.domain.weather_types import UnavailableWeather, WeatherData
+from app.services.weather import _zone_from_area
 from app.services.weather_providers import open_meteo
-from app.domain.weather_types import UnavailableWeather
-from app.services.weather import _valley_index, _zone_from_cells
 from app.services.weather_providers.open_meteo import OpenMeteoProvider
 
 from .gates import gate_of
@@ -251,13 +252,27 @@ def _v0_outcome(
     return result.score, result.verdict, result.cloud_base
 
 
-async def replay_hour(fixture: Fixture, date: str, hour: int, variant: str) -> ReplayRow:
+async def replay_hour(
+    fixture: Fixture,
+    date: str,
+    hour: int,
+    variant: str,
+) -> ReplayRow:
     """Rejoue une heure : V0 (sommet seul), V1 (zone, chaîne de production) et repère."""
     provider = OpenMeteoProvider(client=FixtureClient(fixture.document))  # type: ignore[arg-type]
     area = await provider.get_forecast_area(fixture.lat, fixture.lng, date, hour)
-    index = _valley_index(area.points)  # même choix de vallée que l'API
-    zone = _zone_from_cells(
-        area.points[0], area.points[index], area.weather[0], area.weather[index]
+    zone = _zone_from_area(area.points, area.weather)
+    reference_index = select_valley(area.points)
+    reference_summit = area.weather[0]
+    reference_valley = area.weather[reference_index]
+    ref_alert = (
+        None
+        if not isinstance(reference_summit, WeatherData)
+        or not isinstance(reference_valley, WeatherData)
+        else reference_alert(
+            reference_valley.cloud_cover_low,
+            reference_summit.cloud_cover_low,
+        )
     )
     v0_score, v0_verdict, v0_cloud_base = _v0_outcome(fixture, date, hour)
     horizon = (
@@ -289,7 +304,7 @@ async def replay_hour(fixture: Fixture, date: str, hour: int, variant: str) -> R
             v1_summit_emerges=None,
             v1_ground_fog=None,
             v1_valley_inversion_c=None,
-            ref_alert=None,
+            ref_alert=ref_alert,
             valley_cloud_cover_low=None,
             summit_cloud_cover_low=None,
             unavailable_field=zone.missing_field,
@@ -304,7 +319,7 @@ async def replay_hour(fixture: Fixture, date: str, hour: int, variant: str) -> R
         v1_summit_emerges=result["summit_emerges"],
         v1_ground_fog=result["ground_fog"],
         v1_valley_inversion_c=result["valley_inversion_c"],
-        ref_alert=reference_alert(zone.valley.cloud_cover_low, zone.summit.cloud_cover_low),
+        ref_alert=ref_alert,
         valley_cloud_cover_low=zone.valley.cloud_cover_low,
         summit_cloud_cover_low=zone.summit.cloud_cover_low,
         unavailable_field=None,

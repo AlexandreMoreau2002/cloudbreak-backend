@@ -22,6 +22,8 @@ from app.domain.weather_types import (
 )
 from app.services.weather_providers.open_meteo import (
     OpenMeteoProvider,
+    OPTIONAL_PRESSURE_LEVELS,
+    PRESSURE_LEVELS,
     _estimate_cloud_base_skewt,
 )
 
@@ -142,17 +144,19 @@ def _make_hourly(
     # Par niveau : (rh, geo_height, dew_point_spread) — le spread n'est plus lu (Magnus) :
     # il ne sert qu'à garder les anciennes signatures de test lisibles.
     level_925: tuple = (70.0, 800, 4.0),
+    level_875: tuple = (60.0, 1300, 3.5),
     level_850: tuple = (65.0, 1500, 3.0),
     level_800: tuple = (55.0, 1950, 1.0),
     level_700: tuple = (45.0, 3000, 0.5),
 ) -> dict:
-    """Construit un dict hourly Open-Meteo minimal avec 24 valeurs et les 8 niveaux du plan."""
+    """Construit un dict hourly Open-Meteo minimal avec 24 valeurs et les 9 niveaux du plan."""
     temps = {
         1000: temp_925 + 5.0,
         975: temp_925 + 3.0,
         950: temp_925 + 1.5,
         925: temp_925,
         900: (temp_925 + temp_850) / 2,
+        875: (temp_925 * 2 + temp_850) / 3,
         850: temp_850,
         800: temp_850 - 1,
         700: temp_850 - 3,
@@ -163,6 +167,7 @@ def _make_hourly(
         950: (90.0, 560),
         925: level_925[:2],
         900: (68.0, 1130),
+        875: level_875[:2],
         850: level_850[:2],
         800: level_800[:2],
         700: level_700[:2],
@@ -232,7 +237,7 @@ async def test_get_forecast_retourne_weather_data() -> None:
     assert 0.0 <= result.humidity <= 100.0
     assert result.wind_speed >= 0.0
     # 1000, 975 et 950 hPa sont sous le sol de la maille de test (600 m + 50 m)
-    assert [lv.pressure_hpa for lv in result.pressure_levels] == [925, 900, 850, 800, 700]
+    assert [lv.pressure_hpa for lv in result.pressure_levels] == [925, 900, 875, 850, 800, 700]
 
 
 @pytest.mark.asyncio
@@ -698,17 +703,66 @@ def _hourly_with_ground(
     return hourly
 
 
-def test_variables_demandees_huit_niveaux_sans_point_de_rosee_par_niveau() -> None:
+def test_variables_demandees_neuf_niveaux_sans_point_de_rosee_par_niveau() -> None:
     names = OpenMeteoProvider._hourly_variables().split(",")
 
-    for hpa in LEVELS_STORY_11_3:
+    for hpa in PRESSURE_LEVELS:
         for name in ("temperature", "relative_humidity", "geopotential_height"):
             assert f"{name}_{hpa}hPa" in names
-        # Magnus remplace dew_point_{p}hPa : 8 variables de moins par appel (quota)
+        # Magnus remplace dew_point_{p}hPa : pas de point de rosée par niveau.
         assert f"dew_point_{hpa}hPa" not in names
     for name in ("pressure_msl", "cloud_cover", "cloud_cover_low", "surface_pressure"):
         assert name in names
-    assert len(names) == len(set(names)) == 31
+    assert OPTIONAL_PRESSURE_LEVELS == frozenset({875})
+    assert len(names) == len(set(names)) == 34
+
+
+def test_reponse_avec_875_place_entre_900_et_850() -> None:
+    hourly = _make_hourly()
+    result = OpenMeteoProvider._weather_from_hourly(hourly, "2026-10-15", 6, 600.0)
+
+    assert [lv.pressure_hpa for lv in result.pressure_levels] == [925, 900, 875, 850, 800, 700]
+
+
+def test_reponse_sans_variables_875_valide_sans_875() -> None:
+    hourly = _make_hourly()
+    for name in (
+        "geopotential_height_875hPa",
+        "temperature_875hPa",
+        "relative_humidity_875hPa",
+    ):
+        del hourly[name]
+
+    result = OpenMeteoProvider._weather_from_hourly(hourly, "2026-10-15", 6, 600.0)
+
+    assert 875 not in [lv.pressure_hpa for lv in result.pressure_levels]
+
+
+@pytest.mark.parametrize("invalid", [None, "invalide", 140.0, float("nan")])
+def test_875_invalide_est_ecarte_sans_exception(invalid: object) -> None:
+    hourly = _make_hourly()
+    hourly["relative_humidity_875hPa"][6] = invalid
+
+    result = OpenMeteoProvider._weather_from_hourly(hourly, "2026-10-15", 6, 600.0)
+
+    assert 875 not in [lv.pressure_hpa for lv in result.pressure_levels]
+
+
+def test_875_hors_tableau_est_ecarte_sans_exception() -> None:
+    hourly = _make_hourly()
+    hourly["temperature_875hPa"] = [8.0] * 3
+
+    result = OpenMeteoProvider._weather_from_hourly(hourly, "2026-10-15", 6, 600.0)
+
+    assert 875 not in [lv.pressure_hpa for lv in result.pressure_levels]
+
+
+def test_875_souterrain_est_ecarte() -> None:
+    hourly = _make_hourly(level_875=(60.0, 620, 3.5))
+
+    result = OpenMeteoProvider._weather_from_hourly(hourly, "2026-10-15", 6, 600.0)
+
+    assert 875 not in [lv.pressure_hpa for lv in result.pressure_levels]
 
 
 @pytest.mark.asyncio
@@ -992,7 +1046,7 @@ async def test_get_forecast_area_filtre_les_niveaux_avec_l_altitude_de_chaque_ma
     summit, valley = area.weather[0], area.weather[1]
     assert isinstance(summit, WeatherData) and isinstance(valley, WeatherData)
     assert [lv.pressure_hpa for lv in summit.pressure_levels] == [800, 700]
-    assert len(valley.pressure_levels) == 8
+    assert len(valley.pressure_levels) == 9
 
 
 @pytest.mark.asyncio

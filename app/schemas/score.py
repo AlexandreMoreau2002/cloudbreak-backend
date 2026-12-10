@@ -41,7 +41,8 @@ class ScoreConditionsSchema(BaseModel):
     )
     layer_top_m: int | None = Field(
         description=(
-            "Haut (majorant) de la couche basse de la vallée en mètres ; null si aucune couche, "
+            "Haut estimé (interpolé entre niveaux de pression) de la couche basse de la vallée "
+            "en mètres ; null si aucune couche, "
             "brouillard au sol ou couche ouverte vers le haut"
         )
     )

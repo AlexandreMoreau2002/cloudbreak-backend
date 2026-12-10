@@ -56,7 +56,7 @@ async def score_at(date: str, hour: int) -> tuple[ScoreResult, ScorePresentation
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("hour", "score", "layer_top", "base"),
-    [(9, 95, 925, 295), (12, 95, 925, 294), (15, 92, 919, 288)],
+    [(9, 95, 812, 295), (12, 95, 804, 294), (15, 92, 789, 288)],
 )
 async def test_6_decembre_mer_de_nuage_visible_est_high(
     hour: int, score: int, layer_top: int, base: int
@@ -115,7 +115,7 @@ async def test_28_novembre_9h_faux_positif_plafonne_par_l_inversion_de_vallee() 
     assert result["verdict"] == "low"
     assert result["score"] == 39
     assert result["valley_inversion_c"] == pytest.approx(-2.4, abs=0.05)
-    assert result["layer_top"] == 839
+    assert result["layer_top"] == 694
     assert presentation["context_code"] == "score.context.low.no_inversion"
 
 
@@ -138,5 +138,5 @@ async def test_5_decembre_soiree_couche_de_vallee_visible_depuis_le_sommet() -> 
     result, presentation, _ = await score_at("2026-12-05", 20)
 
     assert result["verdict"] == "high"
-    assert result["layer_top"] == 901
-    assert presentation["context_params"] == {"layer_top_m": 901, "margin_m": 1000}
+    assert result["layer_top"] == 803
+    assert presentation["context_params"] == {"layer_top_m": 803, "margin_m": 1098}

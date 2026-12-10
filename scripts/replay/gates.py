@@ -8,14 +8,14 @@ seule : les seuils viennent du domaine, aucun n'est redéfini ici (sauf le vent 
 dur dans `_apply_score_caps`).
 """
 
-from app.domain.cloud_layer import SUMMIT_CLOUD_COVER_MAX, detect_low_layer
+from app.domain.weather_types import WeatherData
+from app.domain.cloud_layer import detect_low_layer, summit_in_cloud
 from app.domain.score_components import (
     CLOUD_COVER_LOW_BLOCKING_THRESHOLD,
     HIGH_MIN_LOW_CLOUD_COVER,
     HIGH_MIN_MARGIN_BELOW_SUMMIT,
     inversion_absent,
 )
-from app.domain.weather_types import WeatherData
 
 OK = "OK"
 G1 = "G1_vallee_sans_nuages_bas"
@@ -54,6 +54,7 @@ def gate_of(summit: WeatherData, valley: WeatherData, peak_altitude: int, verdic
         caps.append("C_vallee_moins_de_55")
     if valley.wind_speed >= STRONG_WIND_KMH:
         caps.append("C_vent")
-    if summit.cloud_cover_low >= SUMMIT_CLOUD_COVER_MAX:
+    # story 12.2 : règle retenue, nuages bas de la maille du sommet >= 30 %
+    if summit_in_cloud(summit.cloud_cover_low):
         caps.append("C_sommet_dans_nuage")
     return "+".join(caps) if caps else RAW_SCORE

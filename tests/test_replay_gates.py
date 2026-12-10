@@ -88,3 +88,11 @@ def test_weak_lid_adds_no_inversion_cap(with_layer: Callable[[LowLayer | None], 
     """Un couvercle inférieur à 1 °C déclenche la porte d'absence d'inversion."""
     with_layer(layer(inversion=0.99))
     assert gates.gate_of(weather(10.0), weather(), PEAK, "medium") == "C_pas_inversion"
+
+
+def test_sommet_a_30_pour_cent_est_dans_le_nuage(
+    with_layer: Callable[[LowLayer | None], None],
+) -> None:
+    with_layer(layer())
+    assert gates.gate_of(weather(29.9), weather(), PEAK, "low") == gates.RAW_SCORE
+    assert gates.gate_of(weather(30.0), weather(), PEAK, "low") == "C_sommet_dans_nuage"

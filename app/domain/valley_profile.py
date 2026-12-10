@@ -162,8 +162,9 @@ def choose_valley(
     }
     if not available_weather:
         unavailable = weather[low_indices[0]]
-        assert isinstance(unavailable, UnavailableWeather)
-        return unavailable
+        if isinstance(unavailable, UnavailableWeather):
+            return unavailable
+        return UnavailableWeather("cloud_cover_low")
 
     available = list(available_weather)
     required = min(MIN_COVERED_LOW_CELLS, len(available))
@@ -196,5 +197,6 @@ def effective_valley(
     effectivement choisie.
     """
     selected = weather[choice.index]
-    assert isinstance(selected, WeatherData)
+    if not isinstance(selected, WeatherData):
+        raise ValueError("la maille choisie n'a pas de profil complet")
     return replace(selected, cloud_cover_low=choice.cloud_cover_low)

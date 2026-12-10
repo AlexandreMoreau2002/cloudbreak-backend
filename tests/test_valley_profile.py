@@ -286,3 +286,9 @@ class TestChoixValleeMultiMailles:
         result = effective_valley(choice, weather)
         assert result == source.__class__(**{**source.__dict__, "cloud_cover_low": 100.0})
         assert result is not source
+
+    def test_effective_valley_refuse_une_maille_indisponible(self) -> None:
+        choice = ValleyChoice(1, (1,), 1, 0, 0.0)
+
+        with pytest.raises(ValueError, match="profil complet"):
+            effective_valley(choice, [_weather(20.0), UnavailableWeather("cloud_cover_low")])

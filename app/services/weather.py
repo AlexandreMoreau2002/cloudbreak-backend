@@ -23,6 +23,7 @@ from dataclasses import asdict, replace
 from datetime import date as date_type, timedelta
 from typing import Any
 
+import httpx
 from redis.asyncio import Redis
 
 from app.domain.valley_profile import (
@@ -150,7 +151,12 @@ def _zone_from_cached_area(
     cache: ValleyCache,
     low_coverages: list[float | UnavailableWeather],
 ) -> ZoneForecast | UnavailableWeather:
-    """Reconstruit les mailles basses avec leurs seules couvertures nuageuses."""
+    """Reconstruit les mailles basses avec leurs seules couvertures nuageuses.
+
+    Si le profil complet de la vallée mémorisée est indisponible, ce chemin renvoie cette
+    indisponibilité, comme avant la 12.1 ; le chemin sans cache peut alors se replier sur la
+    maille basse suivante.
+    """
     summit = area_weather[0]
     if isinstance(summit, UnavailableWeather):
         return summit
@@ -161,18 +167,26 @@ def _zone_from_cached_area(
     if isinstance(full_valley, UnavailableWeather):
         return full_valley
 
+    low_points = list(cache.low_cells)
+    if not any(_point_key(point) == _point_key(cache.valley) for point in low_points):
+        low_points.append(cache.valley)
+
     coverage_index = 0
     points = [area_points[0]]
     weather: list[WeatherData | UnavailableWeather] = [summit]
-    for point in cache.low_cells:
+    for point in low_points:
         points.append(point)
         if _point_key(point) == _point_key(cache.valley):
             weather.append(full_valley)
             continue
-        coverage = low_coverages[coverage_index]
+        coverage = (
+            low_coverages[coverage_index]
+            if coverage_index < len(low_coverages)
+            else UnavailableWeather("cloud_cover_low")
+        )
         coverage_index += 1
         if isinstance(coverage, UnavailableWeather):
-            points.pop()
+            weather.append(coverage)
             continue
         weather.append(replace(full_valley, cloud_cover_low=coverage))
     return _zone_from_area(points, weather)
@@ -317,19 +331,37 @@ class WeatherService:
         cached = await self._redis.get(key)
         if cached:
             try:
-                return [
+                values = [
                     UnavailableWeather(item["missing_field"])
                     if isinstance(item, dict)
                     else float(item)
                     for item in json.loads(cached)
                 ]
+                if len(values) == len(points):
+                    return values
+                logger.warning(
+                    "weather_low_cloud_cache_mismatch",
+                    extra={"key": key, "expected": len(points), "actual": len(values)},
+                )
             except (KeyError, TypeError, ValueError):
                 logger.warning("weather_low_cloud_cache_unreadable", extra={"key": key})
-        raw = await self._provider.get_low_cloud_cover(points, date, date, (hour,))
+
+        try:
+            raw = await self._provider.get_low_cloud_cover(points, date, date, (hour,))
+        except (httpx.HTTPError, ValueError, WeatherDataIncompleteError) as error:
+            logger.warning(
+                "weather_low_cloud_unavailable",
+                extra={"key": key, "cell_count": len(points), "error_type": type(error).__name__},
+            )
+            return [UnavailableWeather("cloud_cover_low") for _ in points]
+
         values = raw.get(date, {}).get(hour, [UnavailableWeather("cloud_cover_low")] * len(points))
+        if len(values) != len(points):
+            values = [UnavailableWeather("cloud_cover_low") for _ in points]
+        degraded = any(isinstance(value, UnavailableWeather) for value in values)
         await self._redis.setex(
             key,
-            CACHE_TTL,
+            WEEK_CACHE_TTL_DEGRADED if degraded else CACHE_TTL,
             json.dumps(
                 [
                     asdict(value) if isinstance(value, UnavailableWeather) else value
@@ -352,7 +384,7 @@ class WeatherService:
         if cached:
             try:
                 raw = json.loads(cached)
-                return {
+                result = {
                     date: {
                         int(hour): [
                             UnavailableWeather(item["missing_field"])
@@ -364,13 +396,46 @@ class WeatherService:
                     }
                     for date, by_hour in raw.items()
                 }
+                if all(
+                    len(values) == len(points)
+                    for by_hour in result.values()
+                    for values in by_hour.values()
+                ):
+                    return result
+                logger.warning(
+                    "weather_low_cloud_cache_mismatch",
+                    extra={"key": key, "expected": len(points)},
+                )
             except (KeyError, TypeError, ValueError):
                 logger.warning("weather_low_cloud_week_cache_unreadable", extra={"key": key})
-        values = await self._provider.get_low_cloud_cover(
-            points,
-            start_date,
-            (date_type.fromisoformat(start_date) + timedelta(days=6)).isoformat(),
-            hours,
+
+        try:
+            values = await self._provider.get_low_cloud_cover(
+                points,
+                start_date,
+                (date_type.fromisoformat(start_date) + timedelta(days=6)).isoformat(),
+                hours,
+            )
+        except (httpx.HTTPError, ValueError, WeatherDataIncompleteError) as error:
+            logger.warning(
+                "weather_low_cloud_unavailable",
+                extra={"key": key, "cell_count": len(points), "error_type": type(error).__name__},
+            )
+            unavailable = UnavailableWeather("cloud_cover_low")
+            first_day = date_type.fromisoformat(start_date)
+            return {
+                (first_day + timedelta(days=offset)).isoformat(): {
+                    hour: [UnavailableWeather(unavailable.missing_field) for _ in points]
+                    for hour in hours
+                }
+                for offset in range(7)
+            }
+
+        degraded = any(
+            isinstance(value, UnavailableWeather)
+            for by_hour in values.values()
+            for cells in by_hour.values()
+            for value in cells
         )
         serialized = {
             date: {
@@ -382,7 +447,9 @@ class WeatherService:
             }
             for date, by_hour in values.items()
         }
-        await self._redis.setex(key, CACHE_TTL, json.dumps(serialized))
+        await self._redis.setex(
+            key, WEEK_CACHE_TTL_DEGRADED if degraded else CACHE_TTL, json.dumps(serialized)
+        )
         return values
 
     async def get_forecast_area(
@@ -416,6 +483,7 @@ class WeatherService:
             hour=hour,
             valley=None if valley_cache is None else valley_cache.valley,
         )
+        low_degraded = False
         if valley_cache is None:
             valley_cache = _valley_cache_from_area(area.points)
             cell = _zone_from_area(area.points, area.weather)
@@ -430,10 +498,14 @@ class WeatherService:
                 await self._low_cloud_cover(low_points, lat, lng, date, hour) if low_points else []
             )
             cell = _zone_from_cached_area(area.points, area.weather, valley_cache, low_coverages)
+            low_degraded = any(
+                isinstance(coverage, UnavailableWeather) for coverage in low_coverages
+            )
         if isinstance(cell, UnavailableWeather):
             raise WeatherDataIncompleteError(cell.missing_field)
 
-        await self._redis.setex(cache_key, CACHE_TTL, json.dumps(asdict(cell)))
+        ttl = WEEK_CACHE_TTL_DEGRADED if low_degraded else CACHE_TTL
+        await self._redis.setex(cache_key, ttl, json.dumps(asdict(cell)))
         return cell
 
     async def get_week_forecast_area(
@@ -472,6 +544,7 @@ class WeatherService:
             hours=hours,
             valley=None if valley_cache is None else valley_cache.valley,
         )
+        low_degraded = False
         if valley_cache is None:
             valley_cache = _valley_cache_from_area(area.points)
             week = {
@@ -502,11 +575,21 @@ class WeatherService:
                 }
                 for date, by_hour in area.cells.items()
             }
+            low_degraded = any(
+                len(low_coverages.get(date, {}).get(hour, [])) != len(low_points)
+                or any(
+                    isinstance(coverage, UnavailableWeather)
+                    for coverage in low_coverages.get(date, {}).get(hour, [])
+                )
+                for date, by_hour in area.cells.items()
+                for hour in by_hour
+            )
         degraded = any(
             isinstance(cell, UnavailableWeather)
             for by_hour in week.values()
             for cell in by_hour.values()
         )
+        degraded = degraded or low_degraded
         ttl = WEEK_CACHE_TTL_DEGRADED if degraded else WEEK_CACHE_TTL
         serialized = {
             date: {str(hour): asdict(cell) for hour, cell in by_hour.items()}

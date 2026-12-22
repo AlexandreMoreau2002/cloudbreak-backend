@@ -140,7 +140,9 @@ def test_list_without_token_is_forbidden() -> None:
     mock.assert_not_awaited()
 
 
-@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1", "offset=1000001", "limit=x"])
+@pytest.mark.parametrize(
+    "query", ["limit=0", "limit=101", "offset=-1", "offset=1000001", "limit=x"]
+)
 def test_list_invalid_pagination_is_422(admin: TestClient, query: str) -> None:
     assert admin.get(f"{LIST}?{query}").status_code == 422
 

@@ -47,3 +47,20 @@ class AdminUserSubscription(BaseModel):
     expires_at: datetime | None
     origin: Literal["apple", "granted"] | None
     premium_active: bool
+
+
+class AdminUserListItem(BaseModel):
+    """Ligne de la liste des comptes : email inclus, jamais d'identifiant utilisateur."""
+
+    email: str | None
+    auth_provider: str
+    created_at: datetime
+    status: SubscriptionStatus
+    premium_active: bool
+    peaks_viewed: int
+    last_activity_at: datetime | None
+
+
+class AdminUserList(BaseModel):
+    total: int
+    users: list[AdminUserListItem]

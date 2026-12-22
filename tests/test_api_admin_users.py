@@ -8,9 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import require_admin
 from app.db.session import get_db
 from app.main import app
-from app.schemas.admin import AdminUserSubscription
+from app.schemas.admin import AdminUserList, AdminUserListItem, AdminUserSubscription
 from app.services import admin_users
 
+LIST = "/api/v1/admin/users"
 LOOKUP = "/api/v1/admin/users/lookup"
 GRANT = "/api/v1/admin/users/grant-premium"
 VIEW = AdminUserSubscription(
@@ -108,3 +109,64 @@ def test_grant_over_active_apple_is_409(admin: TestClient) -> None:
         response = admin.post(GRANT, json={"user_id": "u1", "days": 30})
     assert response.status_code == 409
     assert response.json()["code"] == "ADMIN_APPLE_SUBSCRIPTION_ACTIVE"
+
+
+PAGE = AdminUserList(
+    total=1,
+    users=[
+        AdminUserListItem(
+            email="a@b.fr",
+            auth_provider="apple",
+            created_at=datetime(2026, 12, 1, tzinfo=UTC),
+            status="none",
+            premium_active=False,
+            peaks_viewed=3,
+            last_activity_at=None,
+        )
+    ],
+)
+
+
+def test_list_without_token_is_forbidden() -> None:
+    db = AsyncMock(spec=AsyncSession)
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        with patch.object(admin_users, "list_users", AsyncMock()) as mock:
+            response = TestClient(app).get(LIST)
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 403
+    assert response.json()["code"] == "ADMIN_FORBIDDEN"
+    mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "query", ["limit=0", "limit=101", "offset=-1", "offset=1000001", "limit=x"]
+)
+def test_list_invalid_pagination_is_422(admin: TestClient, query: str) -> None:
+    assert admin.get(f"{LIST}?{query}").status_code == 422
+
+
+@pytest.mark.parametrize(
+    "query,expected", [("", (50, 0)), ("?limit=100&offset=200", (100, 200)), ("?limit=1", (1, 0))]
+)
+def test_list_ok_is_not_cached(admin: TestClient, query: str, expected: tuple) -> None:
+    with patch.object(admin_users, "list_users", AsyncMock(return_value=PAGE)) as mock:
+        response = admin.get(f"{LIST}{query}")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {
+        "total": 1,
+        "users": [
+            {
+                "email": "a@b.fr",
+                "auth_provider": "apple",
+                "created_at": "2026-12-01T00:00:00Z",
+                "status": "none",
+                "premium_active": False,
+                "peaks_viewed": 3,
+                "last_activity_at": None,
+            }
+        ],
+    }
+    assert mock.await_args.args[1:] == ("admin-1", *expected)

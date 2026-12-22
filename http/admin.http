@@ -104,3 +104,18 @@ POST {{baseUrl}}/api/v1/admin/users/grant-premium
 Content-Type: application/json
 
 {"user_id":"x","days":30}
+
+### Liste des comptes (email inclus) : 200, Cache-Control: no-store
+GET {{baseUrl}}/api/v1/admin/users
+Authorization: Bearer {{adminToken}}
+
+### Liste, page suivante : 200
+GET {{baseUrl}}/api/v1/admin/users?limit=50&offset=50
+Authorization: Bearer {{adminToken}}
+
+### Liste sans token : 403 ADMIN_FORBIDDEN
+GET {{baseUrl}}/api/v1/admin/users
+
+### Liste, limit hors bornes : 422
+GET {{baseUrl}}/api/v1/admin/users?limit=101
+Authorization: Bearer {{adminToken}}

@@ -199,7 +199,6 @@ async def list_users(db: AsyncSession, actor_id: str, limit: int, offset: int) -
         )
         activity = {str(user_id): (count, last) for user_id, count, last in rows.all()}
 
-    # Construit avant le commit, qui expire les attributs des objets ORM.
     items: list[AdminUserListItem] = []
     for user, subscription in accounts:
         user_id = str(user.supabase_user_id)

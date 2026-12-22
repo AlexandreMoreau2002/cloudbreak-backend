@@ -46,7 +46,7 @@ def _not_found() -> ApiError:
 async def list_users(
     response: Response,
     limit: int = Query(50, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=1_000_000),
     user: dict[str, object] = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> AdminUserList:

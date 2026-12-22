@@ -127,7 +127,7 @@ PAGE = AdminUserList(
 )
 
 
-def test_list_non_admin_is_forbidden() -> None:
+def test_list_without_token_is_forbidden() -> None:
     db = AsyncMock(spec=AsyncSession)
     app.dependency_overrides[get_db] = lambda: db
     try:
@@ -140,7 +140,7 @@ def test_list_non_admin_is_forbidden() -> None:
     mock.assert_not_awaited()
 
 
-@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1", "limit=x"])
+@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1", "offset=1000001", "limit=x"])
 def test_list_invalid_pagination_is_422(admin: TestClient, query: str) -> None:
     assert admin.get(f"{LIST}?{query}").status_code == 422
 

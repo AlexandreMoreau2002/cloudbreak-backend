@@ -1,10 +1,12 @@
-from unittest.mock import AsyncMock, patch
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_redis, require_admin
 from app.db.session import get_db
+from app.models.user import User
 from app.main import app
 
 
@@ -45,3 +47,29 @@ def test_admin_overview_rolls_back_before_auditing_an_error() -> None:
     db.rollback.assert_awaited_once()
     db.add.assert_called_once()
     db.commit.assert_awaited_once()
+
+
+def test_admin_user_list_returns_no_data_when_the_audit_fails() -> None:
+    db = AsyncMock(spec=AsyncSession)
+    db.add = MagicMock()
+    db.scalar.return_value = 1
+    accounts, activity = MagicMock(), MagicMock()
+    account = User(
+        supabase_user_id="user-id-1",
+        email="secret@example.com",
+        auth_provider="email",
+        created_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    accounts.all.return_value = [(account, None)]
+    activity.all.return_value = []
+    db.execute.side_effect = [accounts, activity]
+    db.commit.side_effect = RuntimeError
+    app.dependency_overrides[require_admin] = lambda: {"id": "admin-id"}
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.get("/api/v1/admin/users")
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 500
+    assert "secret" not in response.text and "user-id-1" not in response.text

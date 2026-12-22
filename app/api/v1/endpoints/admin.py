@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Response
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -6,7 +6,12 @@ from app.core.config import settings
 from app.core.dependencies import _audit_admin_overview, get_redis, require_admin
 from app.core.errors import ApiError, ErrorCode
 from app.db.session import get_db
-from app.schemas.admin import AdminUserSubscription, GrantPremiumRequest, UserLookupRequest
+from app.schemas.admin import (
+    AdminUserList,
+    UserLookupRequest,
+    GrantPremiumRequest,
+    AdminUserSubscription,
+)
 from app.services import admin_users
 from app.services.admin_overview import build_overview
 
@@ -35,6 +40,18 @@ def _audit_disabled() -> ApiError:
 
 def _not_found() -> ApiError:
     return ApiError(404, "Compte introuvable", ErrorCode.ADMIN_USER_NOT_FOUND)
+
+
+@router.get("/users")
+async def list_users(
+    response: Response,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: dict[str, object] = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> AdminUserList:
+    response.headers["Cache-Control"] = "no-store"
+    return await admin_users.list_users(db, str(user["id"]), limit, offset)
 
 
 @router.post("/users/lookup")

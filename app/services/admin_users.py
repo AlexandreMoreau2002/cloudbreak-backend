@@ -1,8 +1,8 @@
-"""Recherche d'un compte par email et octroi Premium (console admin, v1).
+"""Liste des comptes, recherche par email et octroi Premium (console admin).
 
-L'email n'est jamais écrit dans l'audit ni dans les logs : seule son empreinte HMAC-SHA256
-(clé `AUDIT_HASH_KEY`) est conservée. La recherche est exacte : ni liste, ni correspondance
-partielle.
+L'email n'est jamais écrit dans l'audit ni dans les logs : la recherche n'en conserve que
+l'empreinte HMAC-SHA256 (clé `AUDIT_HASH_KEY`). La liste, paginée et réservée à l'admin,
+renvoie les emails ; la recherche reste exacte (aucune correspondance partielle).
 """
 
 import hashlib
@@ -18,8 +18,9 @@ from app.core.config import settings
 from app.domain.entitlement import is_entitlement_active
 from app.models.admin_audit_log import AdminAuditLog
 from app.models.subscription import Subscription
+from app.models.prediction import Prediction
 from app.models.user import User
-from app.schemas.admin import AdminUserSubscription
+from app.schemas.admin import AdminUserList, AdminUserListItem, AdminUserSubscription
 
 
 class UserNotFound(Exception):
@@ -168,3 +169,55 @@ async def grant_premium(
     )
     await db.commit()
     return _view(user_id, subscription)
+
+
+async def list_users(db: AsyncSession, actor_id: str, limit: int, offset: int) -> AdminUserList:
+    """Page de comptes, du plus récent au plus ancien ; rien n'est rendu sans audit commité."""
+    total = await db.scalar(select(func.count()).select_from(User))
+    accounts = (
+        await db.execute(
+            select(User, Subscription)
+            .outerjoin(Subscription, Subscription.user_id == User.supabase_user_id)
+            .order_by(User.created_at.desc(), User.supabase_user_id)
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+
+    activity: dict[str, tuple[int, datetime]] = {}
+    user_ids = [str(user.supabase_user_id) for user, _ in accounts]
+    if user_ids:
+        # Sommets distincts : ouvrir un sommet écrit 63 lignes `predictions` (7 jours x 9 heures).
+        rows = await db.execute(
+            select(
+                Prediction.user_id,
+                func.count(func.distinct(Prediction.peak_id)),
+                func.max(Prediction.created_at),
+            )
+            .where(Prediction.user_id.in_(user_ids))
+            .group_by(Prediction.user_id)
+        )
+        activity = {str(user_id): (count, last) for user_id, count, last in rows.all()}
+
+    # Construit avant le commit, qui expire les attributs des objets ORM.
+    items: list[AdminUserListItem] = []
+    for user, subscription in accounts:
+        user_id = str(user.supabase_user_id)
+        view = _view(user_id, subscription)
+        peaks_viewed, last_activity_at = activity.get(user_id, (0, None))
+        items.append(
+            AdminUserListItem(
+                email=cast(str | None, user.email),
+                auth_provider=str(user.auth_provider),
+                created_at=cast(datetime, user.created_at),
+                status=view.status,
+                premium_active=view.premium_active,
+                peaks_viewed=peaks_viewed,
+                last_activity_at=last_activity_at,
+            )
+        )
+    page = AdminUserList(total=int(total or 0), users=items)
+
+    db.add(_audit(actor_id, "user.list", "success"))
+    await db.commit()
+    return page

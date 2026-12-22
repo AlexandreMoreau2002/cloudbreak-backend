@@ -970,9 +970,23 @@ l'overview : JWT Supabase valide, `app_metadata.role=admin` **et** `sub ∈ ADMI
 (`require_admin`), sinon `403 ADMIN_FORBIDDEN`.
 
 **Exception à « l'email n'est jamais exposé ni loggé »** : l'email n'est *lu* que pour comparer à
-`users.email` (égalité exacte, insensible à la casse). Il n'est jamais renvoyé (la réponse porte
-`user_id`, plan, statut, `expires_at`, `origin`), jamais écrit dans l'audit, jamais loggé. Aucune
-liste d'utilisateurs, aucune recherche partielle.
+`users.email` (égalité exacte, insensible à la casse). La recherche ne le renvoie pas (la réponse
+porte `user_id`, plan, statut, `expires_at`, `origin`), il n'est jamais écrit dans l'audit ni loggé.
+Aucune recherche partielle. La liste des comptes, ci-dessous, renvoie en revanche les emails.
+
+**Liste des comptes** : la règle « jamais de liste, email jamais renvoyé » a été levée le
+2026-12-22 par Alexandre, propriétaire du projet. Nouvelle surface : `GET /api/v1/admin/users`.
+
+- Admin seul (`require_admin`), sinon `403 ADMIN_FORBIDDEN`.
+- Comptes permanents uniquement (table `users`) : email, fournisseur, date de création, statut,
+  Premium actif, nombre de sommets distincts consultés, dernière activité.
+- Aucun identifiant utilisateur dans la réponse ; en-tête `Cache-Control: no-store`.
+- Pagination : 100 lignes au maximum par page (`limit` 1 à 100, 50 par défaut).
+- Audit `user.list` à chaque appel réussi, sans email, commité avant de rendre les données : si
+  l'audit échoue, rien n'est renvoyé. Aucune clé `AUDIT_HASH_KEY` n'est requise (rien à hacher).
+- Reste interdit : export, recherche partielle, email dans les logs ou dans l'audit.
+- Limite connue : pas de rate limit dédié, un jeton admin volé permet de parcourir toutes les pages
+  (chaque page laisse une ligne d'audit).
 
 **Audit** (`admin_audit_log`, colonnes `target_hash`, `target_user_id`, `grant_days`) : une ligne par
 appel (`user.lookup` : `success` / `not_found` ; `subscription.grant` : `success` / `conflict` /
